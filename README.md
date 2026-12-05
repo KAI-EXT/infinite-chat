@@ -4,6 +4,8 @@
 
 一个 Pi 扩展,为每个配置档案 (profile) 提供一段无尽对话,通过摘要树 (summary tree) 而非上下文压缩 (compaction) 来记忆内容。本项目基于 [pi-optchat](https://github.com/jonaslsaa/pi-optchat) 重建,新增了按目录区分的配置档案、会话绑定,以及对 ohos 的一等公民支持。
 
+> 整理、压缩、主会话控制的内部逻辑详见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
+
 ## 与 pi-optchat 的差异
 
 | | pi-optchat | InfiniteChat |
