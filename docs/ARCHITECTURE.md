@@ -61,7 +61,7 @@ message_end：消息实时分类落 log（user/talk/tool/echo/work）
 | 常量 | 值 | 含义 |
 | --- | --- | --- |
 | NODE | 512B | 树行字节基准 |
-| VIEW | 128KB | 主视图预算（high 档；low 档 64KB） |
+| VIEW | 128KB（默认） | 主视图预算，settings 页 "View budget" 可配 32–1024KB（chat 高水位=预算，低水位=预算/2；压缩视图=预算/4→/8；子代理 compaction 预留同步缩放） |
 | CAP | 30KB | 单条 echo 入库上限 |
 | SOURCE | 100KB | 送压原文上限 |
 | PAGE | 25KB | zoom 一页 |
@@ -87,7 +87,7 @@ message_end：消息实时分类落 log（user/talk/tool/echo/work）
 
 视图 = 树的当前平铺：一组相邻不重叠的行，oldest first，拼起来恰好盖住全部消息。
 
-- **主视图**：high=128KB / low=64KB。超 128KB 进入合并态，批量把 "most-due" 相邻对并成父行，降到 64KB 以下退出合并态；
+- **主视图**：high=预算 / low=预算/2（默认 128/64KB，settings 页 "View budget" 可改）。超预算进入合并态，批量把 "most-due" 相邻对并成父行，降到预算一半以下退出合并态；
 - **压缩专用视图**：high=32KB / low=16KB——给 compactor 当 `<chat>` 上下文用，比主视图更粗，让并行压缩共享几乎相同的前缀（缓存命中）；
 - **most-due 顺序**：优先合并"结束得最久、自身越长越优先"的相邻对（Taelin rollback push 顺序）→ 视图呈锯齿形：**两次批量合并之间只在尾部增长**；
 - 合并完成才落 view.json；重启按 log + view.json 重放。

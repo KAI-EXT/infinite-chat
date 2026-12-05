@@ -104,9 +104,9 @@ export const builtinExtensions = (names: Iterable<string>): InlineExtension[] =>
  * Pi's built-in compaction instead, set to start at about the main agent's Turn refresh threshold: that share of the window on top of the
  * view in the task. If subagent quality drops after compaction, look into giving subagents their own summary tree (same refresh
  * as the main agent) or a hybrid: Pi compaction plus a zoomable summarized transcript. With the threshold off, Pi's default applies. */
-export function subagentCompaction(contextWindow: number, fraction: number) {
+export function subagentCompaction(contextWindow: number, fraction: number, viewBytes = VIEW) {
   if (!(fraction > 0)) return { enabled: true };
-  return { enabled: true, reserveTokens: Math.max(16_384, Math.round(contextWindow * (1 - fraction) - VIEW / 4)) };
+  return { enabled: true, reserveTokens: Math.max(16_384, Math.round(contextWindow * (1 - fraction) - viewBytes / 4)) };
 }
 /** Waits for `promise`, or until `signal` aborts. */
 async function abortable(promise: Promise<unknown>, signal?: AbortSignal) {
@@ -333,7 +333,7 @@ export class Children {
     const { subagentLevels, maxAgents, memorySearch } = this.settings, delegates = depth < subagentLevels;
     // The user's settings list their installed packages; a copy in memory keeps the child from writing them back.
     const settingsManager = SettingsManager.inMemory({ ...SettingsManager.create(directory, getAgentDir()).getSettings(),
-      compaction: subagentCompaction(o.model.contextWindow, refreshFraction(this.settings.refreshAt)), cacheWarming: 'off' });
+      compaction: subagentCompaction(o.model.contextWindow, refreshFraction(this.settings.refreshAt), this.settings.viewKB * 1000), cacheWarming: 'off' });
     const loader = new DefaultResourceLoader({ cwd: directory, agentDir: getAgentDir(), settingsManager,
       noPromptTemplates: true,
       extensionsOverride: base => ({ ...base, extensions: base.extensions.filter(e => !isSelfPackage(e.resolvedPath)) }),

@@ -48,6 +48,7 @@ test('a last step too big to keep under half the budget waits for a smaller one 
 
 test('subagents use Pi compaction at about the refresh threshold on top of the view, or Pi\'s default when it is off', () => {
   assert.deepEqual(subagentCompaction(200_000, 0.3), { enabled: true, reserveTokens: 108_000 });
+  assert.deepEqual(subagentCompaction(200_000, 0.3, 64_000), { enabled: true, reserveTokens: 124_000 });
   assert.deepEqual(subagentCompaction(200_000, 0), { enabled: true });
 });
 
