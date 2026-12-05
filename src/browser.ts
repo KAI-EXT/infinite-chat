@@ -1,19 +1,27 @@
 import { join } from 'node:path';
 import { atomicWrite } from './store.ts';
 import { type Memory } from './memory.ts';
+import type { Lang } from './i18n.ts';
 
 // One self-contained, read-only HTML snapshot of a profile's memory.
-export function exportBrowser(memory: Memory, profile: string, directory = memory.directory) {
+export function exportBrowser(memory: Memory, profile: string, directory = memory.directory, lang: Lang = 'en') {
   const data = JSON.stringify({
     profile, budget: memory.budget, size: memory.size, view: memory.view,
     root: memory.root.map(({ i, kind, text, date, origin }) => ({ i, kind, text, date, ...(origin ? { origin: { source: origin.source, title: origin.title } } : {}) })),
     tree: [...memory.tree.values()].map(({ l, i, text }) => ({ l, i, text })),
   }).replace(/</g, '\\u003c');
-  const path = join(directory, 'memory.html'); atomicWrite(path, PAGE.replace('__DATA__', () => data)); return path;
+  const path = join(directory, 'memory.html');
+  atomicWrite(path, PAGE
+    .replace('__PAGELANG__', () => lang)
+    .replace('__PAGETITLE__', () => lang === 'zh' ? 'InfiniteChat 记忆' : 'InfiniteChat memory')
+    .replace('__PAGEH1__', () => lang === 'zh' ? '记忆' : 'Memory')
+    .replace('__LANGJSON__', () => JSON.stringify(lang))
+    .replace('__DATA__', () => data));
+  return path;
 }
 
 // Client code avoids backticks and template placeholders so it can live in String.raw.
-const PAGE = String.raw`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>InfiniteChat memory</title>
+const PAGE = String.raw`<!doctype html><html lang="__PAGELANG__"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>__PAGETITLE__</title>
 <style>
 :root{--bg:#f7f3ea;--paper:#fffdf8;--ink:#2a2723;--muted:#6b6357;--rule:#e4dccd;--accent:#7d5630;--bar:#d5c7ad;--you:#3f6380;--talk:#2a2723;--work:#4c6a41;--tool:#6b6357;--note:#80601f;--hl:#f6e7c1}
 *{box-sizing:border-box}
@@ -57,7 +65,7 @@ mark{background:var(--hl);color:inherit;border-radius:2px;padding:0 1px}
 .empty{color:var(--muted);margin-top:40px}
 </style>
 <div class="wrap">
-<header><h1>Memory <small id="profile"></small></h1><p class="lede" id="lede"></p>
+<header><h1>__PAGEH1__ <small id="profile"></small></h1><p class="lede" id="lede"></p>
 <p class="explain">Recent messages are kept one by one. Older ones are folded into summaries of 2, 4, 8 or more messages, so the whole history fits in what the model reads each turn. Open a summary to see the two halves it was made from, down to the original messages.</p>
 <div class="shape" id="shape"></div><div class="axis"><span id="from"></span><span>Each bar is one block the model sees. Taller bars fold more messages.</span><span>now</span></div></header>
 <nav><button id="tab-view" class="on">What the model sees</button><button id="tab-search">Search</button></nav>
@@ -66,6 +74,12 @@ mark{background:var(--hl);color:inherit;border-radius:2px;padding:0 1px}
 </div>
 <script type="application/json" id="data">__DATA__</script>
 <script>
+const LANG = __LANGJSON__;
+const ZH = LANG === 'zh';
+const L = ZH ? { showAll: '显示全部', showLess: '收起', showOrig: '显示原文', close: '收起', openHalves: '展开两半', pending: '尚未生成摘要。', empty: '还没有消息。' }
+  : { showAll: 'Show all', showLess: 'Show less', showOrig: 'Show the original', close: 'Close', openHalves: 'Open the two halves', pending: 'Not summarized yet.', empty: 'No messages yet.' };
+const K = ZH ? { You: '你', Subagent: '子代理', 'Tool call': '工具调用', 'Tool result': '工具结果', InfiniteChat: 'InfiniteChat', Note: '笔记' } : {};
+const G = ZH ? { 'from you': '来自你', 'subagent report': '子代理报告', 'tool step': '工具步骤', reply: '回复', note: '笔记' } : {};
 const D = JSON.parse(document.getElementById('data').textContent);
 const nodes = new Map(D.tree.map(n => [n.l + ':' + n.i, n]));
 const $ = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
@@ -98,11 +112,11 @@ function who(e) {
 function mix(a, b) {
   const c = new Map();
   for (let k = a; k < b; k++) { const w = who(D.root[k])[2]; c.set(w, (c.get(w) || 0) + 1); }
-  return [...c].map(([w, n]) => n.toLocaleString() + ' ' + (n === 1 || w === 'from you' ? w : w === 'reply' ? 'replies' : w + 's')).join(', ');
+  return [...c].map(([w, n]) => n.toLocaleString() + ' ' + (ZH ? G[w] || w : n === 1 || w === 'from you' ? w : w === 'reply' ? 'replies' : w + 's')).join(', ');
 }
 function head(e) {
   const [label] = who(e), h = $('div', 'who');
-  h.append($('b', null, label), ' · ' + when(e.i, e.i));
+  h.append($('b', null, K[label] || label), ' · ' + when(e.i, e.i));
   if (e.origin) h.append(' · imported from ' + SOURCE[e.origin.source] + (e.origin.title ? ': ' + short(e.origin.title, 60) : ''));
   return h;
 }
@@ -110,8 +124,8 @@ function message(e) {
   const text = body(e), el = $('div', 'msg ' + who(e)[1]), t = $('div', 'text clamp', text);
   el.dataset.k = '0:' + e.i; el.append(head(e), t);
   if (text.length > 600 || text.split('\n').length > 7) {
-    const b = $('button', 'link', 'Show all');
-    b.onclick = () => { b.textContent = t.classList.toggle('clamp') ? 'Show all' : 'Show less'; };
+    const b = $('button', 'link', L.showAll);
+    b.onclick = () => { b.textContent = t.classList.toggle('clamp') ? L.showAll : L.showLess; };
     el.append(b);
   } else t.classList.remove('clamp');
   return el;
@@ -120,10 +134,10 @@ function message(e) {
 function leaf(p) {
   const e = D.root[p.i], n = nodes.get('0:' + p.i);
   if (!n || n.text === e.text) return message(e);
-  const el = $('article', 'block'), kids = $('div', 'children'), b = $('button', 'link', 'Show the original');
+  const el = $('article', 'block'), kids = $('div', 'children'), b = $('button', 'link', L.showOrig);
   el.dataset.k = '0:' + p.i; kids.hidden = true;
-  el.append($('div', 'meta', who(e)[0] + ' · ' + when(p.i, p.i) + ' · shortened for the model'), $('p', 'summary', n.text), b, kids);
-  b.onclick = () => { if (!kids.childElementCount) kids.append(message(e)); kids.hidden = !kids.hidden; b.textContent = kids.hidden ? 'Show the original' : 'Close'; };
+  el.append($('div', 'meta', (K[who(e)[0]] || who(e)[0]) + ' · ' + when(p.i, p.i) + ' · shortened for the model'), $('p', 'summary', n.text), b, kids);
+  b.onclick = () => { if (!kids.childElementCount) kids.append(message(e)); kids.hidden = !kids.hidden; b.textContent = kids.hidden ? L.showOrig : L.close; };
   return el;
 }
 function block(p) {
@@ -131,8 +145,8 @@ function block(p) {
   const a = first(p), n = nodes.get(p.l + ':' + p.i), el = $('article', 'block');
   el.dataset.k = p.l + ':' + p.i;
   el.append($('div', 'meta', when(a, a + count(p) - 1) + ' · ' + count(p).toLocaleString() + ' messages: ' + mix(a, a + count(p))));
-  el.append(n ? $('p', 'summary', n.text) : $('p', 'summary pending', 'Not summarized yet.'));
-  const b = $('button', 'link', 'Open the two halves'), kids = $('div', 'children');
+  el.append(n ? $('p', 'summary', n.text) : $('p', 'summary pending', L.pending));
+  const b = $('button', 'link', L.openHalves), kids = $('div', 'children');
   kids.hidden = true; b.onclick = () => open(el); el.append(b, kids);
   return el;
 }
@@ -140,7 +154,7 @@ function open(el, force) {
   const [l, i] = el.dataset.k.split(':').map(Number), kids = el.querySelector(':scope > .children'), b = el.querySelector(':scope > button.link');
   if (!kids.childElementCount) kids.append(block({ l: l - 1, i: 2 * i }), block({ l: l - 1, i: 2 * i + 1 }));
   kids.hidden = force === undefined ? !kids.hidden : !force;
-  b.textContent = kids.hidden ? 'Open the two halves' : 'Close';
+  b.textContent = kids.hidden ? L.openHalves : L.close;
   return kids;
 }
 const view = document.getElementById('view'), search = document.getElementById('search');
@@ -158,15 +172,17 @@ function reveal(m) {
   show('view');
   const p = holder(m); let el = view.querySelector('[data-k="' + p.l + ':' + p.i + '"]');
   for (let k = p.l; k > 0; k--) el = open(el, true).querySelector(':scope > [data-k="' + (k - 1) + ':' + Math.floor(m / 2 ** (k - 1)) + '"]');
-  if (el.matches('article')) { const b = el.querySelector(':scope > button.link'); if (b.textContent !== 'Close') b.click(); el = el.querySelector('.children > .msg'); }
+  if (el.matches('article')) { const b = el.querySelector(':scope > button.link'); if (b.textContent !== L.close) b.click(); el = el.querySelector('.children > .msg'); }
   target(el);
 }
 
 document.getElementById('profile').textContent = D.profile;
-if (!D.root.length) { document.getElementById('lede').textContent = 'No messages yet.'; document.querySelector('.shape').remove(); document.querySelector('.axis').remove(); }
+if (!D.root.length) { document.getElementById('lede').textContent = L.empty; document.querySelector('.shape').remove(); document.querySelector('.axis').remove(); }
 else {
   const kb = n => Math.round(n / 1000).toLocaleString() + ' KB';
-  document.getElementById('lede').textContent = D.root.length.toLocaleString() + ' messages since ' + day(at(0)) + '. The model sees them as ' + D.view.length.toLocaleString() + ' blocks, using ' + kb(D.size) + ' of its ' + kb(D.budget) + ' memory view.';
+  document.getElementById('lede').textContent = ZH
+    ? '自 ' + day(at(0)) + ' 以来共 ' + D.root.length.toLocaleString() + ' 条消息。模型将其视为 ' + D.view.length.toLocaleString() + ' 个块，占用 ' + kb(D.size) + ' / ' + kb(D.budget) + ' 的记忆视图。'
+    : D.root.length.toLocaleString() + ' messages since ' + day(at(0)) + '. The model sees them as ' + D.view.length.toLocaleString() + ' blocks, using ' + kb(D.size) + ' of its ' + kb(D.budget) + ' memory view.';
   document.getElementById('from').textContent = day(at(0));
   const shape = document.getElementById('shape'), top = Math.max(1, ...D.view.map(p => p.l));
   shape.classList.toggle('dense', D.view.length > 250);
@@ -204,7 +220,7 @@ function path(m) {
     b.onclick = () => {
       const on = !b.classList.contains('on'); steps.querySelectorAll('button').forEach(x => x.classList.remove('on'));
       b.classList.toggle('on', on); peek.hidden = !on;
-      peek.textContent = (nodes.get(k + ':' + i) || { text: 'Not summarized yet.' }).text;
+      peek.textContent = (nodes.get(k + ':' + i) || { text: L.pending }).text;
     };
     steps.append(b);
     if (k) steps.append('›');

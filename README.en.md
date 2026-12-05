@@ -64,10 +64,12 @@ Resuming a session that pi-optchat bound still works without any picking: the bo
   "compactor": { "provider": "zai-coding-cn", "model": "glm-5.3-flash", "thinking": "medium" },
   "subagent": { "provider": "zai-coding-cn", "model": "glm-5.3-flash", "thinking": "high" },
   "subagentLevels": 2,
-  "maxAgents": 8
+  "maxAgents": 8,
+  "lang": "en"
 }
 ```
 
+- **Interface language**: the `lang` entry in the settings page (`/infinite-chat settings`) switches UI copy (`en` / `zh`). Put it in the global file to apply to every profile opened afterwards; set it per profile in that profile's `config.json` to override. Takes effect the next time a profile opens (new session or switch).
 - **Creating** a profile starts the wizard from these values and bakes the final choices into the profile's `config.json` (instead of the code defaults). The first creation without this file writes it from the wizard's choices.
 - **Loading** a profile fills any key its own `config.json` leaves out from this file, then the built-in defaults.
 - Invalid keys are dropped with a warning, never fatal.

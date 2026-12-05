@@ -5,10 +5,14 @@ import type { AssistantMessage, Usage } from '@earendil-works/pi-ai';
 import type { SessionEntry } from '@earendil-works/pi-coding-agent';
 import { record } from './cache.ts';
 import { appendJson } from './store.ts';
+import { bi, type Bi } from './i18n.ts';
 
 export type UsageRole = 'main' | 'subagent' | 'compactor' | 'import' | 'ask';
 export const ranges = ['This session', 'Last hour', 'Today', 'Last 7 days', 'All time'] as const;
 export type UsageRange = typeof ranges[number];
+/** Tab labels; the English strings are the stored keys, so `UsageRange` comparisons stay untouched. */
+export const RANGE_LABELS: Record<UsageRange, Bi> = { 'This session': bi('This session', '本会话'), 'Last hour': bi('Last hour', '最近一小时'), 'Today': bi('Today', '今天'),
+  'Last 7 days': bi('Last 7 days', '最近 7 天'), 'All time': bi('All time', '全部') };
 export interface UsageEntry {
   id?: string; date: string; role: UsageRole; model: string; provider?: string;
   session?: string; runId?: string; usage: Usage;
@@ -25,6 +29,9 @@ function validEntry(value: unknown): value is UsageEntry {
     && ['main', 'subagent', 'compactor', 'import', 'ask'].includes(String(value.role)) && typeof value.model === 'string'
     && ['id', 'provider', 'session', 'runId'].every(k => value[k] === undefined || typeof value[k] === 'string') && validUsage(value.usage);
 }
+/** The one warning the ledger emits; the inspector renders it, so the template lives here beside the data. */
+export const UNREADABLE_WARNING = bi('{0} unreadable usage records excluded; totals may be incomplete.', '{0} 条用量记录无法读取，已剔除；合计可能不完整。');
+
 export function emptyUsage(): Usage {
   return { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
 }
@@ -55,6 +62,8 @@ export class UsageLedger {
     if (contents && !contents.endsWith('\n')) appendFileSync(this.file, '\n');
   }
   get warnings() { return this.invalid ? [`${this.invalid} unreadable usage records excluded; totals may be incomplete.`] : []; }
+  /** The count behind `warnings`, for rendering `UNREADABLE_WARNING` in the interface language. */
+  get invalidCount() { return this.invalid; }
   add(entry: UsageEntry) {
     if (!validEntry(entry)) { this.invalid++; return; }
     if (entry.id && this.ids.has(entry.id)) return;

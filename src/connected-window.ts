@@ -6,6 +6,7 @@ import { profilePath } from './profiles.ts';
 import { TranscriptView } from './agent-view.ts';
 import { isReport, reportBox } from './report-message.ts';
 import { statusState, windowTitle, type WindowState } from './title.ts';
+import { bi, t, type Bi, type Lang } from './i18n.ts';
 
 /** `turn` is one finished reply of the agent with the results of its tool calls, drawn like Pi draws its own turns. */
 type Details = { from?: WindowEvent['from']; turn?: AgentMessage[] };
@@ -51,8 +52,8 @@ class LiveTurn implements Component {
   private spinning = false;
   turn: AgentMessage[] = [];
   live?: LiveState;
-  constructor(readonly tui: TUI, private readonly theme: Theme) {
-    this.loader = new Loader(tui, text => theme.fg('accent', text), text => theme.fg('muted', text), 'Working');
+  constructor(readonly tui: TUI, private readonly theme: Theme, private readonly lang: Lang = 'en') {
+    this.loader = new Loader(tui, text => theme.fg('accent', text), text => theme.fg('muted', text), t(lang, bi('Working', '工作中')));
     // Running tools show their elapsed time, which only moves when they are redrawn.
     this.timer = setInterval(() => { if (this.live?.tools.length) this.update(); }, 1000); this.timer.unref();
   }
@@ -67,16 +68,17 @@ class LiveTurn implements Component {
     const agents = this.live?.agents ?? 0;
     const spin = !!state && statusState(state, agents) === 'working';
     // Owners that send `queued` also take Esc; older ones would drop the connection on it.
-    const interrupt = this.live?.queued ? ` (${keyText('app.interrupt')} to interrupt)` : '';
-    this.loader.setMessage(state === 'waiting' ? `Waiting for ${agents === 1 ? '1 agent' : `${agents} agents`}${interrupt}` : state === 'stopping' ? 'Stopping' : `Working${interrupt}`);
+    const interrupt = this.live?.queued ? t(this.lang, bi(` (${keyText('app.interrupt')} to interrupt)`, `（${keyText('app.interrupt')} 中断）`)) : '';
+    this.loader.setMessage(state === 'waiting' ? t(this.lang, agents === 1 ? bi('Waiting for 1 agent', '等待 1 个代理') : bi('Waiting for {0} agents', '等待 {0} 个代理'), agents) + interrupt
+      : state === 'stopping' ? t(this.lang, bi('Stopping', '正在停止')) : t(this.lang, bi('Working', '工作中')) + interrupt);
     if (spin && !this.spinning) this.loader.start(); else if (!spin && this.spinning) this.loader.stop();
     this.spinning = spin;
     // Like Pi's own queue: what you sent shows at once, and leaves this list when the agent reads it into the chat.
     this.queued.clear();
     const queued = this.live?.queued ?? [];
     if (queued.length) this.queued.addChild(new Spacer(1));
-    for (const text of queued) this.queued.addChild(new TruncatedText(this.theme.fg('dim', `Steering: ${text.replace(/\s+/g, ' ')}`), 1, 0));
-    if (queued.length) this.queued.addChild(new TruncatedText(this.theme.fg('dim', `↳ ${keyText('app.message.dequeue')} to edit the last one`), 1, 0));
+    for (const text of queued) this.queued.addChild(new TruncatedText(this.theme.fg('dim', t(this.lang, bi('Steering: {0}', '转向：{0}'), text.replace(/\s+/g, ' '))), 1, 0));
+    if (queued.length) this.queued.addChild(new TruncatedText(this.theme.fg('dim', t(this.lang, bi(`↳ ${keyText('app.message.dequeue')} to edit the last one`, `↳ ${keyText('app.message.dequeue')} 撤回上一条以编辑`))), 1, 0));
     this.tui.requestRender();
   }
   render(width: number) { return [...this.body.render(width), ...(this.spinning ? this.loader.render(width) : []), ...this.queued.render(width)]; }
@@ -84,11 +86,11 @@ class LiveTurn implements Component {
   dispose() { clearInterval(this.timer); this.loader.stop(); }
 }
 
-export async function openConnectedWindow(pi: ExtensionAPI, ctx: ExtensionContext, profile: string, setTitle: (title: string) => void = title => ctx.ui.setTitle(title), agentId?: string, activeOnly = false) {
+export async function openConnectedWindow(pi: ExtensionAPI, ctx: ExtensionContext, profile: string, setTitle: (title: string) => void = title => ctx.ui.setTitle(title), agentId?: string, activeOnly = false, lang: Lang = 'en') {
   // Each window draws with its own transcript, so nothing from an earlier window carries over.
   transcript = undefined;
   let started = false, ended = false, liveTurn: LiveTurn | undefined, live: LiveState | undefined, turn: AgentMessage[] = [];
-  const title = (state: WindowState) => setTitle(windowTitle(profile, state));
+  const title = (state: WindowState) => setTitle(windowTitle(profile, state, lang));
   const display = (text: string, details: Details = {}) => pi.sendMessage<Details>({ customType: 'infinite-chat-connected', content: text, display: true, details }, { triggerTurn: false });
   const refresh = () => { if (liveTurn) { liveTurn.turn = turn; liveTurn.live = live; liveTurn.update(); } };
   /** A reply moves into the chat once all its tool calls have results, as Pi's own chat does when a tool finishes. */
@@ -99,7 +101,7 @@ export async function openConnectedWindow(pi: ExtensionAPI, ctx: ExtensionContex
     turn = [];
   };
   const settled = () => { const done = new Set(turn.flatMap(m => m.role === 'toolResult' ? [m.toolCallId] : [])); return turn.length > 0 && toolCalls(turn[0]).every(id => done.has(id)); };
-  const showLive = () => ctx.ui.setWidget('infinite-chat-connected', (tui, theme) => { view(tui); liveTurn = new LiveTurn(tui, theme); refresh(); return liveTurn; });
+  const showLive = () => ctx.ui.setWidget('infinite-chat-connected', (tui, theme) => { view(tui); liveTurn = new LiveTurn(tui, theme, lang); refresh(); return liveTurn; });
   const hideLive = () => { live = undefined; liveTurn = undefined; ctx.ui.setWidget('infinite-chat-connected', undefined); };
   const connection = await connectWindow(profilePath(profile), event => {
     if (event.name === 'started') {
@@ -136,28 +138,29 @@ export async function openConnectedWindow(pi: ExtensionAPI, ctx: ExtensionContex
     try { await connection.request('attach', agentId, undefined, { activeOnly }); }
     catch (error) {
       ended = true; connection.close(); hideLive();
+      // The compared message stays English: window-bridge throws it and the check above matches it by string equality.
       if (!started && error instanceof Error && error.message === 'Connection to the original Pi window was lost')
-        throw new Error('The original Pi window closed the connection before attachment. It may run an InfiniteChat version that cannot open existing agents. Update InfiniteChat and restart that window.');
+        throw new Error(t(lang, bi('The original Pi window closed the connection before attachment. It may run an InfiniteChat version that cannot open existing agents. Update InfiniteChat and restart that window.', '原来的 Pi 窗口在挂接完成前关闭了连接。它运行的 InfiniteChat 版本可能无法打开已有代理。请更新 InfiniteChat 并重启那个窗口。')));
       throw error;
     }
   } else {
     ctx.ui.setStatus('infinite-chat', `InfiniteChat: ${profile} · connected window · send a task to start`); title('waiting');
     display(`Connected to ${profile}'s original window. Messages here go to one subagent using the profile's subagent model. /tell-main sends a message to the main agent; /complete ends this conversation and sends a handoff. Closing this window interrupts it.`);
   }
-  const failed = (what: string) => (error: unknown) => ctx.ui.notify(`Could not ${what}: ${error instanceof Error ? error.message : String(error)}`, 'error');
+  const failed = (what: Bi) => (error: unknown) => ctx.ui.notify(t(lang, bi('Could not {0}: {1}', '无法{0}：{1}'), t(lang, what), error instanceof Error ? error.message : String(error)), 'error');
   /** The agent runs in the original window, so Esc and Alt+Up go there; only at the chat's editor, so dialogs and autocomplete keep them. */
   const unlisten = ctx.ui.onTerminalInput(data => {
     const tui = liveTurn?.tui, focused = tui instanceof TuiMainScreen || tui instanceof TuiAltScreen ? tui.getFocusedComponent() : undefined;
     if (ended || !live?.queued || !(focused instanceof Editor) || focused.isShowingAutocomplete() || tui?.hasOverlay()) return;
     const keys = getKeybindings();
     if (keys.matches(data, 'app.interrupt') && live.state !== 'stopping' && statusState(live.state, live.agents) === 'working') {
-      connection.request('interrupt').catch(failed('interrupt'));
+      connection.request('interrupt').catch(failed(bi('interrupt', '中断')));
       return { consume: true };
     }
     if (keys.matches(data, 'app.message.dequeue') && live.queued.length) {
       connection.request('withdraw').then(text => {
         if (text !== undefined) ctx.ui.setEditorText([text, ctx.ui.getEditorText()].filter(part => part.trim()).join('\n\n'));
-      }, failed('take the message back'));
+      }, failed(bi('take the message back', '撤回消息')));
       return { consume: true };
     }
   });
@@ -165,12 +168,12 @@ export async function openConnectedWindow(pi: ExtensionAPI, ctx: ExtensionContex
     /** Ended by /complete, by the owner, or by losing the owner: nothing left here to protect from a session switch. */
     get ended() { return ended; },
     async submit(text: string) {
-      if (ended) throw new Error('Conversation ended. Use /new to start another.');
+      if (ended) throw new Error(t(lang, bi('Conversation ended. Use /new to start another.', '会话已结束。用 /new 开始新的会话。')));
       await connection.request(started ? 'say' : 'start', text, ctx.cwd);
     },
     async tell(text: string) { await connection.request('tell-main', text); },
     async complete() {
-      ctx.ui.setWorkingMessage(agentId ? 'Detaching from background agent…' : 'Ending conversation and preparing handoff…');
+      ctx.ui.setWorkingMessage(agentId ? t(lang, bi('Detaching from background agent…', '正在脱离后台代理…')) : t(lang, bi('Ending conversation and preparing handoff…', '正在结束对话并准备交接…')));
       try {
         if (started && !ended) await connection.request('complete');
         ended = true; connection.close(); ctx.shutdown();

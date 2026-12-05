@@ -68,10 +68,12 @@ pi install /path/to/infinite-chat
   "compactor": { "provider": "zai-coding-cn", "model": "glm-5.3-flash", "thinking": "medium" },
   "subagent": { "provider": "zai-coding-cn", "model": "glm-5.3-flash", "thinking": "high" },
   "subagentLevels": 2,
-  "maxAgents": 8
+  "maxAgents": 8,
+  "lang": "en"
 }
 ```
 
+- **界面语言**:设置页（`/infinite-chat settings`）里的 `lang` 项切换界面文案（`en` / `zh`）。写入这里的全局文件时对之后打开的每个配置档案生效;单档案覆盖则写各自的 `config.json`。改动在下次打开配置档案（新会话或换绑）时生效。
 - **创建**配置档案时,向导从这些值开始,并把最终选择固化到该配置档案的 `config.json`（而非代码内置默认值）。在此文件不存在时的首次创建,会依据向导中的选择生成这个文件。
 - **加载**配置档案时,其自身 `config.json` 缺失的键先由这个文件补齐,再由内置默认值补齐。
 - 无效的键会被丢弃并给出警告,绝不会导致致命错误。
