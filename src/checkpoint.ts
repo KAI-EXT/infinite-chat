@@ -14,7 +14,8 @@ const LOCKS = ['index.lock', 'HEAD.lock', 'refs/heads/main.lock'];
 
 export async function checkpoint(directory: string) {
   const git = (args: string[]) => exec('git', ['-C', directory, ...args], { maxBuffer: 1_000_000 });
-  if (!existsSync(join(directory, '.git'))) await git(['init', '-q', '-b', 'main']);
+  // `git init -b` needs git >= 2.28 (UOS ships 2.20); init then point HEAD so the branch is main on any version.
+  if (!existsSync(join(directory, '.git'))) { await git(['init', '-q']); await git(['symbolic-ref', 'HEAD', 'refs/heads/main']); }
   if (!existsSync(join(directory, '.gitignore'))) atomicWrite(join(directory, '.gitignore'), '/runs/\n/memory.html\n/usage.jsonl\n*.tmp\n');
   const locks = LOCKS.flatMap(name => {
     const path = join(directory, '.git', name), stat = statSync(path, { throwIfNoEntry: false });

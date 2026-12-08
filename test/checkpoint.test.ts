@@ -13,7 +13,7 @@ const tracked = (dir: string) => execFileSync('git', ['-C', dir, 'ls-files'], { 
 test('a checkpoint writes the ignore file whenever it is missing, and never replaces one', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'infinite-chat-checkpoint-'));
   try {
-    execFileSync('git', ['-C', dir, 'init', '-q', '-b', 'main']);
+    execFileSync('git', ['-C', dir, 'init', '-q']); execFileSync('git', ['-C', dir, 'symbolic-ref', 'HEAD', 'refs/heads/main']);
     mkdirSync(join(dir, 'main'));
     writeFileSync(join(dir, 'main', 'a.jsonl'), '{}\n'); writeFileSync(join(dir, 'usage.jsonl'), '{}\n'); writeFileSync(join(dir, 'memory.html'), '<p>');
     await checkpoint(dir);
@@ -27,6 +27,7 @@ test('a checkpoint writes the ignore file whenever it is missing, and never repl
 test('a day of checkpoints keeps .git near the size of the log, not one copy of it per turn', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'infinite-chat-checkpoint-'));
   try {
+    execFileSync('git', ['-C', dir, 'init', '-q']); execFileSync('git', ['-C', dir, 'symbolic-ref', 'HEAD', 'refs/heads/main']);
     mkdirSync(join(dir, 'main'));
     const log = join(dir, 'main', 'a.jsonl');
     writeFileSync(log, `${JSON.stringify(randomBytes(3_000_000).toString('base64'))}\n`);
@@ -41,7 +42,7 @@ test('a day of checkpoints keeps .git near the size of the log, not one copy of 
 test('a checkpoint whose commit lands resolves even when git cannot pack afterwards', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'infinite-chat-checkpoint-'));
   try {
-    execFileSync('git', ['-C', dir, 'init', '-q', '-b', 'main']);
+    execFileSync('git', ['-C', dir, 'init', '-q']); execFileSync('git', ['-C', dir, 'symbolic-ref', 'HEAD', 'refs/heads/main']);
     writeFileSync(join(dir, '.git', 'gc.pid'), `${process.pid} ${hostname()}`);
     writeFileSync(join(dir, 'big.bin'), randomBytes(17_000_000));
     await checkpoint(dir);
