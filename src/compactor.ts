@@ -47,6 +47,12 @@ const RATE_DELAYS = [5_000, 15_000];
 const rateLimited = (reply: AssistantMessage) =>
   reply.stopReason === 'error' && /429|rate.?limit|并发已满/i.test(reply.errorMessage ?? '');
 
+/** A max-effort model can spend its whole token budget on reasoning and be cut off before any summary line —
+ * the gateway logs show these replies as out ≈ reasoning, no text, five tries in a row. Asking the same way again
+ * repeats the cut-off, so the retry is asked for the line directly and the effort steps down to leave room for it. */
+const LENGTH_HINT = 'Your previous reply was cut off by the length limit before it contained any summary. Do not call tools; think as little as possible and output the summary line now, in the exact format the task above specifies.';
+const STEP_DOWN: Partial<Record<ThinkingLevel, ThinkingLevel>> = { max: 'high', xhigh: 'high', high: 'medium', medium: 'low', low: 'off' };
+
 /** Pi's agent loop retries a dropped connection itself; streamSimple doesn't, so a transient error is asked again before it surfaces.
  * A rate-limited reply waits on the rate delays instead: the pool frees on the gateway's `retry-after` timescale, not a second's. */
 export async function retryTransient(ask: () => Promise<AssistantMessage>, onReply: (reply: AssistantMessage) => void,
@@ -69,13 +75,15 @@ export function createCompressor(registry: ModelRegistry, choice: () => ModelCho
     const selected = choice();
     const model = registry.find(selected.provider, selected.model);
     if (!model) throw new Error(`Compactor model unavailable: ${selected.provider}/${selected.model}. Use /infinite-chat model.`);
-    const thinking = reasoningFor(model, selected.thinking);
+    const baseThinking = reasoningFor(model, selected.thinking);
+    let thinking = baseThinking;
     const step = `${input.historical ? IMPORT_GUIDANCE + '\n\n' : ''}${compaction(input)}`;
     // OpenAI joins text blocks with nothing between them, so the task starts its own paragraph after the view.
     const messages: Message[] = [{ role: 'user', content: [{ type: 'text', text: input.context }, { type: 'text', text: `\n\n${step}` }], timestamp: Date.now() }];
     const view = splitView(input.context);
-    const prefix = model.api === 'anthropic-messages' && view.length > 1 ? `${model.provider}/${model.id}/${thinking ?? 'off'}\n${view.slice(0, -1).join('')}` : undefined;
+    const prefix = model.api === 'anthropic-messages' && view.length > 1 ? `${model.provider}/${model.id}/${baseThinking ?? 'off'}\n${view.slice(0, -1).join('')}` : undefined;
     const tries: string[] = [];
+    let hinted = false;
     const ask = async () => {
       const warmed = prefix ? await gate(prefix, signal) : () => {};
       try {
@@ -98,8 +106,14 @@ export function createCompressor(registry: ModelRegistry, choice: () => ModelCho
       if (reply.stopReason === 'error' && reply.rawStopReason !== undefined && reply.rawStopReason !== 'error' && !isRetryableAssistantError(reply))
         throw new Refused(reply.errorMessage ?? `Compactor stopped: ${reply.rawStopReason}`);
       if (reply.stopReason === 'error' || reply.stopReason === 'aborted') throw new Error(reply.errorMessage ?? `Compactor ${reply.stopReason}`);
-      // A reply cut off at the token limit, or one that calls a tool, is no summary: ask again.
-      if (reply.stopReason === 'length' || reply.content.some(c => c.type === 'toolCall')) continue;
+      // A reply cut off at the token limit, or one that calls a tool, is no summary: ask again, but not the same
+      // way — a wall of reasoning cut at `length` repeats forever unchanged. The hint stays once it is in, so
+      // every later try (also after a tooLong exchange) reads it; only the effort keeps stepping down.
+      if (reply.stopReason === 'length' || reply.content.some(c => c.type === 'toolCall')) {
+        thinking = thinking ? reasoningFor(model, STEP_DOWN[thinking] ?? thinking) : undefined;
+        if (!hinted) { hinted = true; messages.push({ role: 'user', content: LENGTH_HINT, timestamp: Date.now() }); }
+        continue;
+      }
       // The compactions' view shows each line under its id+n| head, which a line can copy.
       const line = reply.content.filter(c => c.type === 'text').map(c => c.text).join('').trim().replace(/^\d+\+\d+\|\s*/, '');
       if (!line) throw new Refused('Compactor returned no text.');

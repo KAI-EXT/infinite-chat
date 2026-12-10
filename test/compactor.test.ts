@@ -4,6 +4,7 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createAssistantMessageEventStream, type AssistantMessage } from '@earendil-works/pi-ai';
+import type { ThinkingLevel } from '@earendil-works/pi-agent-core';
 import { ModelRegistry, ModelRuntime } from '@earendil-works/pi-coding-agent';
 import { createCompressor, retryTransient } from '../src/compactor.ts';
 import { Refused } from '../src/memory.ts';
@@ -11,24 +12,36 @@ import { emptyUsage } from '../src/usage.ts';
 import { textContent } from '../src/transcript.ts';
 
 /** A fake Anthropic model whose calls answer and finish only when the test says so. */
-async function setup() {
+async function setup(thinking: ThinkingLevel = 'off') {
   const dir = mkdtempSync(join(tmpdir(), 'infinite-chat-compactor-'));
-  const calls: { source: string; answer: () => void; finish: () => void; fail: (error?: string, stop?: string) => void }[] = [];
+  const calls: { source: string; lastUser: string; reasoning: string | undefined; answer: () => void; finish: () => void; fail: (error?: string, stop?: string) => void; cut: () => void }[] = [];
   const runtime = await ModelRuntime.create({ authPath: join(dir, 'auth.json'), modelsPath: null, modelsStorePath: join(dir, 'models.json'), refreshOnCreate: false });
   runtime.registerProvider('infinite-chat-test', {
     baseUrl: 'https://invalid.local', apiKey: 'synthetic', api: 'anthropic-messages',
-    models: [{ id: 'compactor', name: 'Synthetic compactor', reasoning: false, input: ['text'], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 200000, maxTokens: 1000 }],
-    streamSimple(model, context) {
+    models: [{ id: 'compactor', name: 'Synthetic compactor', reasoning: true, input: ['text'], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 200000, maxTokens: 1000 }],
+    streamSimple(model, context, options?: { reasoning?: string }) {
       const stream = createAssistantMessageEventStream();
-      const source = textContent(context.messages.findLast(m => m.role === 'user')?.content).split('\n').at(-2) ?? ''; // the last input line, before </input>
+      const lastUser = textContent(context.messages.findLast(m => m.role === 'user')?.content);
+      // The compaction input (with `</input>`) may no longer be the last user message once a length hint is appended.
+      const inputText = textContent([...context.messages].reverse().find(m => m.role === 'user' && textContent(m.content).includes('</input>'))?.content);
+      const source = inputText.split('\n').at(-2) ?? ''; // the last input line, before </input>
       const message: AssistantMessage = { role: 'assistant', content: [{ type: 'text', text: `summary of ${source}` }], api: model.api, provider: model.provider,
         model: model.id, timestamp: Date.now(), stopReason: 'stop', usage: emptyUsage() };
       stream.push({ type: 'start', partial: message });
       const step = <T>() => { let resolve = (_: T) => {}; return { promise: new Promise<T>(r => { resolve = r; }), resolve }; };
-      const answered = step<string | undefined>(), finished = step<void>();
-      calls.push({ source, answer: () => answered.resolve(undefined), fail: (error = 'invalid request', stop?: string) => { message.rawStopReason = stop; answered.resolve(error); }, finish: () => finished.resolve() });
+      const answered = step<string | undefined>(), finished = step<void>(), cutOff = step<void>();
+      calls.push({ source, lastUser, reasoning: options?.reasoning, answer: () => answered.resolve(undefined), fail: (error = 'invalid request', stop?: string) => { message.rawStopReason = stop; answered.resolve(error); }, finish: () => finished.resolve(), cut: () => cutOff.resolve() });
       void (async () => {
-        const error = await answered.promise;
+        const outcome = await Promise.race([
+          answered.promise.then(error => ({ error })),
+          cutOff.promise.then(() => ({ error: undefined as string | undefined, cut: true })),
+        ]);
+        if ('cut' in outcome) { // an all-reasoning wall cut at the token limit before any summary line
+          message.stopReason = 'length';
+          stream.push({ type: 'done', reason: 'length', message }); stream.end();
+          return;
+        }
+        const error = outcome.error;
         if (error) {
           message.stopReason = 'error'; message.errorMessage = error;
           stream.push({ type: 'error', reason: 'error', error: message }); return stream.end();
@@ -40,7 +53,7 @@ async function setup() {
       return stream;
     },
   });
-  const compress = createCompressor(new ModelRegistry(runtime), () => ({ provider: 'infinite-chat-test', model: 'compactor', thinking: 'off' }), undefined, undefined, [0, 0]);
+  const compress = createCompressor(new ModelRegistry(runtime), () => ({ provider: 'infinite-chat-test', model: 'compactor', thinking }), undefined, undefined, [0, 0]);
   // Long enough for a cache mark, so the first 50k characters are a shared, cacheable prefix.
   const view = `<chat>\n${'0+1|user: an old remembered line\n'.repeat(2000)}</chat>`;
   // The compactor only sees sources over NODE bytes; the fake model reads just the last line.
@@ -176,4 +189,28 @@ test('a plain transient error still rides the fast delays even when rate delays 
   const final = await retryTransient(async () => queue.shift()!, () => {}, [0, 0], undefined, [5_000]);
   assert.equal(final.stopReason, 'stop');
   assert.ok(Date.now() - started < 4_000, 'no rate backoff for a dropped connection');
+});
+
+test('a length-cut reply is asked again for the line directly, with a stepped-down effort', { timeout: 5000 }, async () => {
+  const { calls, run, settle } = await setup('max');
+  const summary = run('a');
+  await settle();
+  assert.equal(calls[0].reasoning, 'high', "the fake's small maxTokens clamp 'max' to 'high'");
+  calls[0].cut(); // all reasoning, cut off before any summary line
+  await settle();
+  assert.equal(calls.length, 2, 'a cut-off is retried, not kept as a refusal on the first try');
+  assert.equal(calls[1].reasoning, 'medium', 'the next try thinks one level less');
+  assert.match(calls[1].lastUser, /output the summary line now/, 'the retry is asked for the line directly');
+  calls[1].answer(); calls[1].finish();
+  assert.equal(await summary, 'summary of a');
+});
+
+test('replies that keep being cut off still refuse after five tries, walking the effort down each time', { timeout: 5000 }, async () => {
+  const { calls, run, settle } = await setup('max');
+  const reply = run('a').catch((error: Error) => error);
+  for (let i = 0; i < 5; i++) { await settle(); calls.at(-1)!.cut(); }
+  const error = await reply;
+  assert.ok(error instanceof Refused && /no whole line/.test(error.message));
+  assert.equal(calls.length, 5);
+  assert.deepEqual(calls.map(c => c.reasoning), ['high', 'medium', 'low', undefined, undefined], 'the effort steps down until nothing is left to step');
 });

@@ -117,6 +117,7 @@ message_end：消息实时分类落 log（user/talk/tool/echo/work）
 - `retryTransient`：普通瞬断 [1s, 2s]；**429/限流（含"并发已满"）改走 [5s, 15s]**，顺着网关 retry-after 的量级退，不再风暴化；
 - `primeFirst`：并行压缩的冷前缀预热门——第一个调用 prime，其余等它（Anthropic 短缓存窗口内），避免并发各自写一份缓存；
 - 超 512B 或调了工具 → `tooLong` 带尺子重问；拒答立即 `Refused`；≤5 次取最短合格行。
+- **length 截断级联（12-07 修）**：thinking max + 大源时模型可能纯 reasoning 数千～52k token、零正文被 `finish_reason: length` 掊（判据：网关日志 firstText 空、out ≈ reasoning）→ 原样重问必五连败。现遇 `length`/toolCall 后：后续尝试附 `LENGTH_HINT`（直接出摘要行、少思考，只附一次）且 thinking 沿 max→high→medium→low→off 逐次降档；五次仍无合格行才 `Refused`。
 
 ## 4. 主会话控制
 
@@ -178,7 +179,7 @@ message_end：消息实时分类落 log（user/talk/tool/echo/work）
 | --- | --- |
 | 记忆写盘失败 | fail-fast：后续 append 抛错，不静默缺页 |
 | compactor 拒答叶子 | 该行保留源开头占位（#193），不无限重试 |
-| compactor 5 次无合格行 | `Refused('Compactor returned no whole line in 5 tries')` 上浮 |
+| compactor 5 次无合格行 | 逐次降档 + 摘要提示后仍败才 `Refused('Compactor returned no whole line in 5 tries')` 上浮 |
 | pump 合并失败 | 10s 重试至 stalled；settle 全败带占位也放行 turn |
 | 子代理报告断线丢失 | `pending-reports.json` 重启补投（receipt 去重） |
 | pi 重启切断子代理 | `RESTARTED` 提示先核查再续跑 |
