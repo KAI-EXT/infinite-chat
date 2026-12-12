@@ -4,6 +4,9 @@
 
 A Pi extension that gives you one endless chat per profile, remembered through a summary tree instead of compaction — rebuilt from [pi-optchat](https://github.com/jonaslsaa/pi-optchat) with per-directory profiles, session binding, and first-class ohos support.
 
+> Internal design of organizing, compaction, and main-session control: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+> Dual-harness plan (one repo, both Pi and DeepSeek Harness): [docs/PORTING-TO-DSH.md](docs/PORTING-TO-DSH.md).
+
 ## What it changes from pi-optchat
 
 | | pi-optchat | InfiniteChat |
