@@ -1,8 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { appendFileSync, existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import type { AssistantMessage, Usage } from '@earendil-works/pi-ai';
-import type { SessionEntry } from '@earendil-works/pi-coding-agent';
+import type { AssistantMsg, Entry, Usage } from './types.ts';
 import { record } from './cache.ts';
 import { appendJson } from './store.ts';
 import { bi, type Bi } from './i18n.ts';
@@ -70,10 +69,10 @@ export class UsageLedger {
     appendJson(this.file, entry);
     this.entries.push(entry); if (entry.id) this.ids.add(entry.id);
   }
-  compression(message: AssistantMessage, role: 'compactor' | 'import' | 'ask', session: string) {
+  compression(message: AssistantMsg, role: 'compactor' | 'import' | 'ask', session: string) {
     this.add({ id: randomUUID(), date: new Date().toISOString(), role, session, provider: message.provider, model: message.model, usage: message.usage });
   }
-  backfill(entries: SessionEntry[], session: string, role: 'main' | 'subagent' = 'main', runId?: string) {
+  backfill(entries: Entry[], session: string, role: 'main' | 'subagent' = 'main', runId?: string) {
     const cursorKey = `${session}:${runId ?? ''}`;
     const cursor = this.cursors.get(cursorKey) ?? 0;
     for (const entry of entries.slice(cursor <= entries.length ? cursor : 0)) {

@@ -1,7 +1,5 @@
 import { createHash } from 'node:crypto';
-import type { AgentMessage } from '@earendil-works/pi-agent-core';
-import type { SessionEntry } from '@earendil-works/pi-coding-agent';
-import { getCurrentSystemMessage, type SystemMessage, type UserMessage } from '@earendil-works/pi-ai';
+import type { Entry, Msg, SystemMsg, ToolDef, UserMsg } from './types.ts';
 import { CAP, cap, flat, isView, type Memory } from './memory.ts';
 import { AT_WORK } from './prompts.ts';
 import { record } from './cache.ts';
@@ -36,7 +34,7 @@ export function typedText(content: unknown) {
  * the compactor never takes it for the user's words. A hidden one (display false), such as context an extension injects
  * each turn, stays custom: the model still sees it, and memory and the replay leave it out. Reports reach the model and the
  * previous-exchange replay as user messages; memory logs them as `work`. */
-export function asUser(message: AgentMessage): AgentMessage {
+export function asUser(message: Msg): Msg {
   if (message.role !== 'custom' || !message.display) return message;
   const { content, customType, timestamp } = message;
   if (customType === REPORT_TYPE) return { role: 'user', content, timestamp };
@@ -46,7 +44,7 @@ export function asUser(message: AgentMessage): AgentMessage {
   if (first?.type === 'text') return { role: 'user', content: [{ ...first, text: tag + first.text }, ...rest], timestamp };
   return { role: 'user', content: [{ type: 'text', text: tag.trimEnd() }, ...content], timestamp };
 }
-export function logMessage(memory: Memory, message: AgentMessage, receipt?: string) {
+export function logMessage(memory: Memory, message: Msg, receipt?: string) {
   const date = new Date(message.timestamp).toISOString();
   if (message.role === 'user') memory.append(receipt?.startsWith(REPORT_RECEIPT) ? 'work' : 'user', textContent(message.content), date, receipt);
   else if (message.role === 'assistant') {
@@ -60,21 +58,21 @@ export function logMessage(memory: Memory, message: AgentMessage, receipt?: stri
     // A zoom's page already names the images it returns.
     memory.append('echo', cap(`${message.toolName}: ${textContent(message.content, message.toolName !== 'zoom')}`), date);
 }
-export function boundedMessage(message: AgentMessage): AgentMessage {
+export function boundedMessage(message: Msg): Msg {
   if (message.role !== 'toolResult') return message;
   const text = message.content.filter(c => c.type === 'text').map(c => c.text).join('\n');
   if (text.length <= CAP) return message;
   return { ...message, content: [{ type: 'text', text: cap(text) }, ...message.content.filter(c => c.type === 'image')] };
 }
 /** The caller supplies a single settled run, including any steering after text-only replies. */
-function completedExchange(history: readonly AgentMessage[]) {
+function completedExchange(history: readonly Msg[]) {
   const last = history.findLastIndex(m => m.role === 'user' || m.role === 'assistant');
   const answer = history[last];
   if (answer?.role !== 'assistant' || answer.stopReason !== 'stop'
     || answer.content.some(block => block.type === 'toolCall')) return [];
   const content = answer.content.flatMap(block => block.type === 'text' ? [{ type: 'text' as const, text: block.text }] : []);
   if (!content.some(block => block.text.trim())) return [];
-  const requests: UserMessage[] = [];
+  const requests: UserMsg[] = [];
   for (const message of history.slice(0, last)) {
     if (message.role === 'user') requests.push({ ...message, content: textContent(message.content) });
   }
@@ -87,16 +85,16 @@ function completedExchange(history: readonly AgentMessage[]) {
 export const PREVIOUS_EXCHANGE = DEFAULT_SETTINGS.previousExchangeKB * 1000;
 
 /** The latest successful run on this branch, skipping failed and unfinished runs; none if it is over `limit` bytes. */
-export function previousExchange(branch: readonly SessionEntry[], limit = PREVIOUS_EXCHANGE) {
+export function previousExchange(branch: readonly Entry[], limit = PREVIOUS_EXCHANGE) {
   const exchange = latestExchange(branch);
   const bytes = exchange.reduce((sum, message) => sum + Buffer.byteLength(textContent(message.content)), 0);
   return bytes <= limit ? exchange : [];
 }
 
-function latestExchange(branch: readonly SessionEntry[]) {
+function latestExchange(branch: readonly Entry[]) {
   let end = -1;
   let legacyEnd = branch.length;
-  const messages = (entries: readonly SessionEntry[]) => entries.flatMap(entry => entry.type === 'message' ? [asUser(entry.message)] : entry.type === 'custom_message' ? [asUser({ role: 'custom', customType: entry.customType, content: entry.content, display: entry.display, timestamp: Date.parse(entry.timestamp) })] : []);
+  const messages = (entries: readonly Entry[]) => entries.flatMap(entry => entry.type === 'message' ? [asUser(entry.message)] : entry.type === 'custom_message' ? [asUser({ role: 'custom', customType: entry.customType, content: entry.content, display: entry.display, timestamp: Date.parse(entry.timestamp) })] : []);
   for (let i = branch.length - 1; i >= 0; i--) {
     const entry = branch[i];
     if (entry.type !== 'custom' || entry.customType !== RUN_BOUNDARY || !record(entry.data)) continue;
@@ -132,7 +130,7 @@ const TASK = '\n</chat>\n\nYour task:\n';
 /** Tool calls and results in a run transcript keep their head and tail, so a page holds many steps. */
 const STEP = 1_000;
 /** A subagent's chat for zoom, as `kind|text` lines: its task without the memory view, replies, tool calls and results, and what it was told. */
-export function runTranscript(messages: readonly AgentMessage[]) {
+export function runTranscript(messages: readonly Msg[]) {
   const task = messages.find(message => message.role === 'user');
   return messages.flatMap(message => {
     if (message.role === 'user') {
@@ -159,13 +157,25 @@ export function atWork(runs: readonly { id: string; task: string }[]) {
   }).join(', ') + '.';
 }
 
+/** The tools in force at the end of the transcript: every `toolsAdded` in order, minus what a later `toolsRemoved` retires.
+ * Pi folds its system messages the same way (pi-ai `utils/transcript.js`); our request carries the tool set as a field. */
+function currentTools(messages: readonly Msg[]) {
+  const tools = new Map<string, ToolDef>();
+  for (const message of messages) {
+    if (message.role !== 'system') continue;
+    for (const tool of message.toolsRemoved ?? []) tools.delete(tool.name);
+    for (const tool of message.toolsAdded ?? []) tools.set(tool.name, tool);
+  }
+  return [...tools.values()];
+}
+
 /** Keep one completed exchange plus the current run; all other history comes from the view.
  * `status` goes last, after everything cached, so it never moves the cached prefix (see cachePayload). It comes with new input only
  * (the user, a report, a restart note): a call that follows a tool result is the same turn, which already had it. */
-export function buildContext(canonical: AgentMessage[], run: AgentMessage[], view: string, prompt: string,
-  previous: readonly AgentMessage[] = [], status?: string): AgentMessage[] {
-  const system = getCurrentSystemMessage(canonical);
-  const head: SystemMessage = { role: 'system', content: prompt, toolsAdded: system?.toolsAdded, timestamp: 0 };
+export function buildContext(canonical: Msg[], run: Msg[], view: string, prompt: string,
+  previous: readonly Msg[] = [], status?: string): Msg[] {
+  const tools = currentTools(canonical);
+  const head: SystemMsg = { role: 'system', content: prompt, toolsAdded: tools.length ? tools : undefined, timestamp: 0 };
   if (!run.some(m => m.role === 'user')) throw new Error('InfiniteChat has no current user message; refusing to send historical context.');
   let injected = false;
   const messages = [...previous, ...run].filter(m => m.role !== 'system').map(message => {
@@ -181,7 +191,7 @@ export function buildContext(canonical: AgentMessage[], run: AgentMessage[], vie
 /** Pi's own estimate for an image when it decides to compact: 4,800 characters, about 1,200 tokens. */
 const IMAGE_CHARS = 4_800;
 /** Characters a message adds to a request: its text, thinking, tool-call arguments and images, as Pi estimates them. Framing is left out. */
-export function messageChars(message: AgentMessage) {
+export function messageChars(message: Msg) {
   if (!('content' in message)) return 0;
   const { content } = message;
   if (typeof content === 'string') return content.length;
@@ -198,16 +208,16 @@ export function refreshFraction(setting: number, env = process.env.INFINITE_CHAT
 export function refreshBudget(contextWindow: number | undefined, fraction: number) {
   return contextWindow && fraction > 0 ? Math.floor(contextWindow * fraction * 4) : undefined;
 }
-const chars = (messages: readonly AgentMessage[]) => messages.reduce((sum, m) => sum + messageChars(m), 0);
+const chars = (messages: readonly Msg[]) => messages.reduce((sum, m) => sum + messageChars(m), 0);
 /** Where a refresh would cut the run: the last model reply, so its tool calls and their results stay whole. 0 when there is none after the task. */
-export function lastStep(run: readonly AgentMessage[]) {
+export function lastStep(run: readonly Msg[]) {
   const task = run.findIndex(m => m.role === 'user'), step = run.findLastIndex(m => m.role === 'assistant');
   return step > task && task >= 0 ? step : 0;
 }
 /** The run's new `keep` and the size it moves into the view, when what is sent since the last refresh passes the budget.
  * What stays verbatim (the task and the last step) must fit in half the budget: a bigger last step, such as many parallel
  * reads, would otherwise pass the budget again on the next call and refresh every call. It waits for a smaller step instead. */
-export function refreshPoint(run: readonly AgentMessage[], keep: number, budget: number | undefined) {
+export function refreshPoint(run: readonly Msg[], keep: number, budget: number | undefined) {
   const cut = lastStep(run), task = run.find(m => m.role === 'user');
   if (!budget || cut <= keep) return undefined;
   const size = chars(run.slice(keep));
@@ -215,7 +225,7 @@ export function refreshPoint(run: readonly AgentMessage[], keep: number, budget:
   return { cut, size };
 }
 /** The run as sent after a mid-turn refresh at `keep`: the task verbatim, then the run from `keep` on. Everything between is in the view. */
-export function refreshedRun(run: readonly AgentMessage[], keep: number, note: string): AgentMessage[] {
+export function refreshedRun(run: readonly Msg[], keep: number, note: string): Msg[] {
   const task = run.find(m => m.role === 'user');
   if (!keep || !task) return [...run];
   const content = typeof task.content === 'string' ? [{ type: 'text' as const, text: task.content }] : task.content;

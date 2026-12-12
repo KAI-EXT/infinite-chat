@@ -1,25 +1,24 @@
-import type { AssistantMessage, Message } from '@earendil-works/pi-ai';
-import type { ModelRegistry } from '@earendil-works/pi-coding-agent';
-import { reasoningFor, retryTransient } from './compactor.ts';
-import type { ModelChoice } from './types.ts';
+import { reasoningFor, type Chat } from './chat.ts';
+import { retryTransient } from './compactor.ts';
+import type { AssistantMsg, ModelChoice, Msg } from './types.ts';
 import { ASK } from './prompts.ts';
 
 /** One archive question: the profile's compactor model (cheap, already configured) reads the whole range
  * and answers, so the archive never enters the asking agent's context. It rides the compactor's session id
  * (one gateway binding for both background roles) and SSE as in the compactor; Pi's own cache marks cover the rest. */
-export async function answer(registry: ModelRegistry, choice: () => ModelChoice, archive: string,
-  question: string, onUsage: (message: AssistantMessage) => void = () => {}, signal?: AbortSignal) {
+export async function answer(chat: Chat, choice: () => ModelChoice, archive: string,
+  question: string, onUsage: (message: AssistantMsg) => void = () => {}, signal?: AbortSignal) {
   const selected = choice();
-  const model = registry.find(selected.provider, selected.model);
+  const model = chat.find(selected.provider, selected.model);
   if (!model) throw new Error(`Ask model unavailable: ${selected.provider}/${selected.model}. Use /infinite-chat model.`);
-  const thinking = reasoningFor(model, selected.thinking);
-  const messages: Message[] = [{ role: 'user', content: [
+  const thinking = reasoningFor(chat, model, selected.thinking);
+  const messages: Msg[] = [{ role: 'user', content: [
     { type: 'text', text: `<archive>\n${archive}\n</archive>` },
     // OpenAI joins text blocks with nothing between them, so the question starts its own paragraph.
     { type: 'text', text: `\n\n${question}` },
   ], timestamp: Date.now() }];
-  const reply = await retryTransient(async () => {
-    const stream = registry.streamSimple(model, { systemPrompt: ASK, messages }, {
+  const reply = await retryTransient(chat, async () => {
+    const stream = chat.streamSimple(model, { systemPrompt: ASK, messages }, {
       sessionId: 'infinite-chat-compactor', transport: 'sse', reasoning: thinking, signal, cacheRetention: 'short',
     });
     return stream.result();

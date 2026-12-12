@@ -4,16 +4,21 @@ import { join } from 'node:path';
 import { hostname } from 'node:os';
 import { getSupportedThinkingLevels } from '@earendil-works/pi-ai';
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
-import { parseArgs, parseSkillBlock, type ExtensionAPI, type ExtensionContext, type ExtensionCommandContext } from '@earendil-works/pi-coding-agent';
+import { parseArgs, parseSkillBlock, resizeImage, type ExtensionAPI, type ExtensionContext, type ExtensionCommandContext } from '@earendil-works/pi-coding-agent';
 import { Type } from 'typebox';
 import { Memory } from './memory.ts';
 import { atomicWrite, storeFor } from './store.ts';
 import { createCompressor } from './compactor.ts';
-import type { ModelChoice } from './types.ts';
+import type { ModelChoice, Msg } from './types.ts';
 import { createProfile, creationSeed, dataHome, globalConfigExists, globalConfigPath, groupProfiles, holdProfile, importLegacyProfile, instructions, isWindows, lastProfile, listLegacyProfiles, listProfiles, listProfilesMeta, loadConfig, loadGlobalConfig, profileOwner, profilePath, rememberProfile, renameProfile, renamedProfile, saveConfig, seedGlobalConfig, ProfileBusyError, type ProfileConfig } from './profiles.ts';
 import { allowSearch, CONTINUITY, IMPORT_GUIDANCE, MASTER, modelsHint, SEARCH_DOC, TURN_REFRESHED, VIEW_DOC } from './prompts.ts';
 import { cachePayload, record } from './cache.ts';
-import { saveImages } from './images.ts';
+import { saveImages, type Shrink } from './images.ts';
+import { piMessage, piMessages } from './pi-messages.ts';
+import { piChat } from './pi-chat.ts';
+
+/** Pi's own resizer (Photon in a worker), as its read tool uses; `saveImages` takes it so core need not import Pi. */
+const piShrink: Shrink = (data, mimeType, limits) => resizeImage(Buffer.from(data, 'base64'), mimeType, limits);
 import { asUser, boundedMessage, atWork, buildContext, logMessage, previousExchange, refreshedRun, refreshBudget, refreshFraction, refreshPoint, reportReceipt, REPORT_RECEIPT, REPORT_TYPE, RUN_BOUNDARY, textContent, typedText } from './transcript.ts';
 import { registerReportRenderer, type ReportDetails } from './report-message.ts';
 import { askTool, memoryTools, result, searchTool } from './tools.ts';
@@ -71,8 +76,8 @@ export default function infiniteChat(pi: ExtensionAPI) {
   let joined: Awaited<ReturnType<typeof joinHeadless>> | undefined;
   let closeWindows: (() => Promise<void>) | undefined;
   let recovery: Promise<void> | undefined;
-  let run: AgentMessage[] = [];
-  let previous: AgentMessage[] = [];
+  let run: Msg[] = [];
+  let previous: Msg[] = [];
   let logged = 0;
   /** After a mid-turn refresh (#146), the run is sent from here on, after its task; 0 sends it whole. */
   let keep = 0;
@@ -85,7 +90,7 @@ export default function infiniteChat(pi: ExtensionAPI) {
   let reports: { text: string; count?: number; batch?: string; steered?: boolean }[] = [];
   type Report = (typeof reports)[number];
   let idle = () => true;
-  const receipts = new Map<AgentMessage, string>();
+  const receipts = new Map<Msg, string>();
   let checkpoints = Promise.resolve();
   let importing = false;
   let stopping = false;
@@ -353,7 +358,7 @@ export default function infiniteChat(pi: ExtensionAPI) {
       const pending = join(dir, 'pending-reports.json');
       const saved: unknown = existsSync(pending) ? JSON.parse(readFileSync(pending, 'utf8')) : [];
       if (!Array.isArray(saved) || !saved.every(isPendingReport)) throw new Error(t(lang, bi('Invalid pending report journal.', '待处理报告日志无效。')));
-      const memory = await Memory.open(memoryDirectory(dir), createCompressor(ctx.modelRegistry, () => config.compactor, message => {
+      const memory = await Memory.open(memoryDirectory(dir), createCompressor(piChat(ctx.modelRegistry), () => config.compactor, message => {
         usage.compression(message, 'compactor', sessionId);
         status(ctx);
       }, () => config.summaryAcceptBytes), warning => ctx.ui.notify(warning, 'error'), config.viewKB * 1000, config.jobs);
@@ -363,7 +368,7 @@ export default function infiniteChat(pi: ExtensionAPI) {
       if (recovered) ctx.ui.notify(t(lang, bi('Recovered {0} unanswered inputs into {1}\'s memory. Ask to continue them when ready.', '已将 {0} 条未回应的输入恢复到 {1} 的记忆。准备好后可让代理继续处理。'), recovered, name), 'info');
       const children = new Children(memory, ctx.modelRegistry, () => config.subagent, () => `${instructions(dir)}\n\n${IMPORT_GUIDANCE}`,
         deliverReport, text => ctx.ui.notify(text, 'error'), dir, { parentSession: sessionId, usage, builtins: () => loadedBuiltins(pi), settings: () => config, hold: holdReports,
-          summarizeHandoff: createHandoffSummarizer(ctx.modelRegistry, () => config.compactor, message => usage.compression(message, 'compactor', sessionId)) });
+          summarizeHandoff: createHandoffSummarizer(piChat(ctx.modelRegistry), () => config.compactor, message => usage.compression(message, 'compactor', sessionId)) });
       const loggedReports = new Set(memory.root.map(e => e.receipt));
       // Reports a crash held back with their unfinished siblings are delivered now, as they are.
       reports = saved.map(s => typeof s === 'string' ? { text: s } : { text: s.text, count: s.count })
@@ -568,7 +573,7 @@ export default function infiniteChat(pi: ExtensionAPI) {
     const message = asUser(bounded);
     // Before the message is logged, so the image its text names is already there for zoom; zoom's own images are kept already.
     if (message.role === 'user' || message.role === 'toolResult' && message.toolName !== 'zoom') {
-      try { await saveImages(active.memory.store, message.content); }
+      try { await saveImages(active.memory.store, message.content, piShrink); }
       catch (error) { ctx.ui.notify(t(active.config.lang, bi('InfiniteChat could not keep an image: {0}', 'InfiniteChat 无法保留图像：{0}'), errorText(error)), 'warning'); }
     }
     if (!active) return;
@@ -581,7 +586,7 @@ export default function infiniteChat(pi: ExtensionAPI) {
           // Copies are counted, so a later report that happens to repeat an earlier text still arrives.
           const receipt = reportReceipt(text), copies = run.slice(logged).filter(m => receipts.get(m) === receipt).length;
           if (reports.filter(r => !r.batch && r.text === text).length <= copies && (copies > 0 || active.memory.root.some(e => e.receipt === receipt)))
-            return { message: bounded.role === 'custom' ? { ...bounded, content: DUPLICATE_REPORT, display: false } : { ...message, content: DUPLICATE_REPORT } };
+            return { message: piMessage(bounded.role === 'custom' ? { ...bounded, content: DUPLICATE_REPORT, display: false } : { ...message, content: DUPLICATE_REPORT }) };
           receipts.set(message, receipt);
         } else {
           // The inbox journaled the typed input: match without image references or Pi's image notes.
@@ -597,7 +602,7 @@ export default function infiniteChat(pi: ExtensionAPI) {
     if (view !== undefined) {
       try { flush(); } catch (error) { ctx.abort(); fault = errorText(error); ctx.ui.notify(fault, 'error'); }
     }
-    if (bounded !== event.message) return { message: bounded };
+    if (bounded !== event.message) return { message: piMessage(bounded) };
   });
   pi.on('context_with_system', async (event, ctx) => {
     try {
@@ -634,7 +639,7 @@ export default function infiniteChat(pi: ExtensionAPI) {
         ctx.ui.notify(t(a.config.lang, bi('InfiniteChat moved {0}k tokens of this turn into memory ({1}s).', 'InfiniteChat 已把本轮的 {0}k 个 token 移入记忆（{1} 秒）。'), Math.round(size / 4000), ((Date.now() - began) / 1000).toFixed(1)), 'info');
       }
       // Built on every call, unlike the view, so it is never out of date; it goes last, after everything cached.
-      return { messages: buildContext(event.messages, refreshedRun(run, keep, TURN_REFRESHED), view, promptFor(prompt, a.config), previous, atWork(a.children.working)) };
+      return { messages: piMessages(buildContext(event.messages, refreshedRun(run, keep, TURN_REFRESHED), view, promptFor(prompt, a.config), previous, atWork(a.children.working))) };
     } catch (error) {
       // Pi catches extension errors. Explicitly abort so it cannot fall back to old context.
       ctx.abort();
@@ -765,7 +770,7 @@ export default function infiniteChat(pi: ExtensionAPI) {
           if (!job) return;
         }
         if (!closed) { await a.memory.close(); closed = true; }
-        const compress = createCompressor(ctx.modelRegistry, () => a.config.compactor, message => {
+        const compress = createCompressor(piChat(ctx.modelRegistry), () => a.config.compactor, message => {
           a.usage.compression(message, 'import', ctx.sessionManager.getSessionId());
         }, () => a.config.summaryAcceptBytes);
         const completed = await showProgress(ctx, job, (signal, progress) => runImport(a.dir, compress, signal, a.config.jobs, progress), signal);

@@ -62,11 +62,12 @@ infinite-chat/
   package.json          # 双 manifest（见 4.2）
   cordis.patch.yml      # dsh bundle 的挂载层
   src/                  # ← core：零 pi / 零 dsh 依赖
-    types.ts            # 共享词表：ThinkingLevel / ModelChoice / FinishReason（阶段 1 已落）
+    types.ts            # 共享词表：ThinkingLevel / ModelChoice / FinishReason / Usage / Msg / Entry（阶段 1-2）
+    chat.ts             # 模型端口：Chat（find / streamSimple / clamp / retryable）+ ChatModel/ChatStream
     memory.ts store.ts cache.ts prompts.ts settings.ts i18n.ts profiles.ts
     inbox.ts checkpoint.ts browser.ts sessions.ts title.ts usage.ts
-    handoff.ts transcript.ts tools.ts compactor.ts ask.ts runs.ts images.ts
-    import/{job,sources}.ts
+    transcript.ts compactor.ts ask.ts images.ts
+    handoff.ts runs.ts tools.ts import/{job,sources}.ts   # 仍耦合：见下
   src/pi/               # ← pi 适配层（现 index.ts/agents.ts/UI 迁入）
     index.ts agents.ts window-bridge.ts sessions.ts menu.ts settings-page.ts
     inspector.ts agent-view.ts connected-window.ts navigation.ts report-message.ts
@@ -79,7 +80,14 @@ infinite-chat/
 
 **边界靠测试钉死**（第 0 阶段就落）：`test/core-boundary.test.ts` 扫描 `src/*.ts`（不含子目录），断言 0 处 `from '@earendil-works/`、0 处 `from '@deepseek-ai/`。这条测试比目录约定更可靠——迁移过程中任何一次误 import 立刻红。
 
-**迁移顺序注意**：`src/transcript.ts` / `usage.ts` / `tools.ts` / `runs.ts` / `images.ts` 目前是“纯逻辑 + pi 类型”的混合体，搬进 core 之前必须先做第 2 阶段（core 自持类型），否则核心包会通过 type import 反向依赖 pi。
+**迁移顺序注意**：core 文件必须先做第 2 阶段（core 自持类型）才能搬，否则会通过 type import 反向依赖 pi。该阶段已落，见下。
+
+**阶段 2 的实测经验**：
+
+1. **pi 的消息可以「读进来」，不能「交回去」**。core 的 `Msg`（`src/types.ts`）只声明它读的字段，所以 pi 的 `AgentMessage` 结构上可直接赋给 `Msg`；反过来不行（core 的 `Block` 比 pi 各角色的 content 更宽）。交回 pi 的只有两个出口，`src/pi-messages.ts` 的 `piMessage` / `piMessages` 一次转型，注释说明这些值本来就是 pi 的形状。
+2. **纯函数要么搬要么注，别抄**。`clampThinkingLevel`（15 行、只读 `model.reasoning` / `thinkingLevelMap`）值得搬；`isRetryableAssistantError`（上百条厂商错误正则、上游还在改）绝不能抄——它进了 `Chat` 端口的 `retryable`。`getCurrentSystemMessage` 我们只用它的 `toolsAdded`，于是 core 只写 8 行的 `currentTools`（同样按 `toolsAdded`/`toolsRemoved` 折叠），不留一整段 replay 逻辑。
+3. **端口形状决定改动面**。`ModelRegistry` 只有 `find` / `streamSimple` 两个方法，加 `clamp` / `retryable` 后就不再是它的超集，于是要一层 `piChat(registry)` 适配（`src/pi-chat.ts`）；代价是每个 `createCompressor` / `answer` / `createHandoffSummarizer` 调用点（含 6 个测试文件）都包一层 `piChat(...)`，收益是 core 里再无一处 pi import。
+4. **服务注入比重写便宜**。`images.ts` 只差 `resizeImage` 一个 pi 值：`saveImages(store, content, shrink)` 把缩放器作为参数（`Shrink`），pi 层在 `src/index.ts` 传 Pi 的 Photon 实现，测试传同一个。整个文件立刻变纯。
 
 **阶段 1 的实测经验**：类型也会污染。`profiles.ts` / `prompts.ts` / `title.ts` / `cache.ts` / `inbox.ts` / `sessions.ts` 本身零 pi import，却各自因为 `import type { ModelChoice } from './compactor.ts'` 或 `{ FinishReason } from './runs.ts'` 而继承整条 pi 依赖链。把这些**共享词表**上提到 `src/types.ts`，一次就解开 7 个文件；剩下的耦合点几乎都是类型而不是逻辑。所以阶段 2 的重点应放在“把类型搬出 pi”而非“把逻辑搬出 pi”。
 
@@ -297,7 +305,8 @@ ctx.on('llm-pi-ai/request-headers', (request, headers, next) => {
 |---|---|---|
 | **0** ✅ | 立边界：`test/core-boundary.test.ts`（传递闭包 + `CORE`/`PI_COUPLED` 棘轮）；文档化 core/pi/dsh 三层 | 测试在现状下即绿；allowlist 只准缩不准长 |
 | **1** ✅ | 搬纯逻辑进 core：新增 `src/types.ts` 收 `ThinkingLevel`/`ModelChoice`/`FinishReason`；解开 profiles/prompts/title/cache/inbox/sessions/job 的传递污染 | core 13 个文件零污染（`PI_COUPLED` 22）；353 测 352 pass / 1 skip；`tsc` 零错 |
-| **2** | core 自持类型：`Msg` / `Usage` / `ThinkingLevel`；改造 transcript / tools / runs / images / ask / handoff / compactor 的 `ChatRegistry` 注入 | pi 侧全绿（此阶段风险最高，先做类型不改行为） |
+| **2** ✅ | core 自持类型：`types.ts` 收 `Msg` / `Usage` / `Entry`；新增 `chat.ts` 的 `Chat` 端口（find / streamSimple / clamp / retryable）与 `pi-chat.ts` 适配；images 的缩放器改为参数注入；`pi-messages.ts` 是 core→pi 的唯一出口 | core 19 个文件零污染（`PI_COUPLED` 19）；353 测 352 pass / 1 skip；`tsc` 零错 |
+| **2b** | 余下三个文件仍需端口：`runs.ts`（`SessionManager` 三处）、`handoff.ts`（经 runs 污染）、`import/sources.ts`（`getAgentDir` / `parseSkillBlock`）；`tools.ts` 的表层是 pi 的工具上下文 | 每搬一个，`PI_COUPLED` 相应缩短 |
 | **3** | 抽 `src/pi/`：index.ts + agents.ts + 9 个 UI 文件迁入；`pi` manifest 指向新入口 | 全量测试 + 真实 pi 冒烟（`SMOKE-OK`） |
 | **4** | dsh 最小闭环：plugin.ts + compactor + zoom/date 工具 + systemPrompt.context 视图 + 禁内建压缩 | `dsh --profile web` 里跑通：视图出现、超预算触发压缩、zoom 拉回历史 |
 | **5** | dsh 完整面：ask/search、子代理 + 稳定槽位、亲和头、settings 卡片、locale en/zh、usage 视图 | 手动验收 + 网关并发绑定数实测（预期 ≈ 窗数 + maxAgents + 1） |

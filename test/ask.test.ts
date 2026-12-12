@@ -8,6 +8,8 @@ import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import { ModelRegistry, ModelRuntime } from '@earendil-works/pi-coding-agent';
 import { answer } from '../src/ask.ts';
 import { Memory } from '../src/memory.ts';
+import { piChat } from '../src/pi-chat.ts';
+import type { AssistantMsg } from '../src/types.ts';
 import { askArchive, askTool, ASK_CAP, memoryTools, staleFiles } from '../src/tools.ts';
 import { textContent } from '../src/transcript.ts';
 import { emptyUsage } from '../src/usage.ts';
@@ -99,7 +101,7 @@ test('ask answers one question about a line through the compactor model, records
     memory.append('user', `The launch is on Friday. See ${plan} for the runbook.`, new Date(Date.now() - 60_000).toISOString());
     writeFileSync(plan, '# runbook');
     const { registry, seen } = await fakeRegistry(dir, question => `Answer: ${question.includes('launch') ? 'Friday' : 'unknown'}`);
-    const usage: AssistantMessage[] = [];
+    const usage: AssistantMsg[] = [];
     const sessions: string[] = [];
     const tool = askTool({ memory: () => memory, choice: () => ({ provider: 'infinite-chat-test', model: 'answerer', thinking: 'off' }),
       onUsage: (message, session) => { usage.push(message); sessions.push(session); } });
@@ -164,6 +166,6 @@ test('answer surfaces model errors and empty replies', async () => {
         return stream;
       },
     });
-    await assert.rejects(answer(registry, () => ({ provider: 'infinite-chat-test', model: 'answerer', thinking: 'off' }), 'archive', 'question'), /provider down|Ask model/);
+    await assert.rejects(answer(piChat(registry), () => ({ provider: 'infinite-chat-test', model: 'answerer', thinking: 'off' }), 'archive', 'question'), /provider down|Ask model/);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

@@ -1,6 +1,7 @@
 import { getMarkdownTheme, keyText, UserMessageComponent, type ExtensionAPI, type ExtensionContext, type Theme } from '@earendil-works/pi-coding-agent';
 import { Container, Editor, getKeybindings, Loader, Markdown, Spacer, TruncatedText, TuiAltScreen, TuiMainScreen, type Component, type TUI } from '@earendil-works/pi-tui';
-import type { AgentMessage } from '@earendil-works/pi-agent-core';
+import type { Msg } from './types.ts';
+import { piMessage, piMessages } from './pi-messages.ts';
 import { connectWindow, type LiveState, type WindowEvent } from './window-bridge.ts';
 import { profilePath } from './profiles.ts';
 import { TranscriptView } from './agent-view.ts';
@@ -9,7 +10,7 @@ import { statusState, windowTitle, type WindowState } from './title.ts';
 import { bi, t, type Bi, type Lang } from './i18n.ts';
 
 /** `turn` is one finished reply of the agent with the results of its tool calls, drawn like Pi draws its own turns. */
-type Details = { from?: WindowEvent['from']; turn?: AgentMessage[] };
+type Details = { from?: WindowEvent['from']; turn?: Msg[] };
 
 /**
  * One transcript for the window, shared by the chat and the live widget, so tool calls keep their timings when they settle into the chat.
@@ -33,7 +34,7 @@ export function registerConnectedRenderer(pi: ExtensionAPI) {
       const shown = transcript ?? (detached ??= transcriptOn(NO_SCREEN));
       shown.setExpanded(expanded);
       const container = new Container();
-      for (const part of shown.build('', turn)) container.addChild(part);
+      for (const part of shown.build('', piMessages(turn))) container.addChild(part);
       return container;
     }
     if (message.details?.from === 'agent') return new Markdown(text.trim(), outputPad, 0, getMarkdownTheme());
@@ -42,7 +43,7 @@ export function registerConnectedRenderer(pi: ExtensionAPI) {
   });
 }
 
-const toolCalls = (message: AgentMessage) => message.role === 'assistant' ? message.content.flatMap(part => part.type === 'toolCall' ? [part.id] : []) : [];
+const toolCalls = (message: Msg) => message.role === 'assistant' ? message.content.flatMap(part => part.type === 'toolCall' ? [part.id] : []) : [];
 
 /** What normally sits at the bottom of Pi's chat while it works: the streaming reply, running tools, the working spinner and your queued messages. */
 class LiveTurn implements Component {
@@ -50,7 +51,7 @@ class LiveTurn implements Component {
   private readonly body = new Container();
   private readonly queued = new Container();
   private spinning = false;
-  turn: AgentMessage[] = [];
+  turn: Msg[] = [];
   live?: LiveState;
   constructor(readonly tui: TUI, private readonly theme: Theme, private readonly lang: Lang = 'en') {
     this.loader = new Loader(tui, text => theme.fg('accent', text), text => theme.fg('muted', text), t(lang, bi('Working', '工作中')));
@@ -62,7 +63,7 @@ class LiveTurn implements Component {
     const streaming = this.live?.streaming;
     const running = new Map((this.live?.tools ?? []).map(t => [t.id, { output: t.output, started: t.started }] as const));
     this.body.clear();
-    for (const part of view(this.tui).build('', streaming ? [...this.turn, streaming] : this.turn, streaming, running)) this.body.addChild(part);
+    for (const part of view(this.tui).build('', piMessages(streaming ? [...this.turn, streaming] : this.turn), streaming ? piMessage(streaming) : undefined, running)) this.body.addChild(part);
     const state = this.live?.state;
     // Waiting with no agents of its own means it is waiting for you, so nothing spins, like an idle Pi.
     const agents = this.live?.agents ?? 0;
@@ -89,7 +90,7 @@ class LiveTurn implements Component {
 export async function openConnectedWindow(pi: ExtensionAPI, ctx: ExtensionContext, profile: string, setTitle: (title: string) => void = title => ctx.ui.setTitle(title), agentId?: string, activeOnly = false, lang: Lang = 'en') {
   // Each window draws with its own transcript, so nothing from an earlier window carries over.
   transcript = undefined;
-  let started = false, ended = false, liveTurn: LiveTurn | undefined, live: LiveState | undefined, turn: AgentMessage[] = [];
+  let started = false, ended = false, liveTurn: LiveTurn | undefined, live: LiveState | undefined, turn: Msg[] = [];
   const title = (state: WindowState) => setTitle(windowTitle(profile, state, lang));
   const display = (text: string, details: Details = {}) => pi.sendMessage<Details>({ customType: 'infinite-chat-connected', content: text, display: true, details }, { triggerTurn: false });
   const refresh = () => { if (liveTurn) { liveTurn.turn = turn; liveTurn.live = live; liveTurn.update(); } };

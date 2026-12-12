@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createAssistantMessageEventStream, type AssistantMessage } from '@earendil-works/pi-ai';
 import { ModelRegistry, ModelRuntime } from '@earendil-works/pi-coding-agent';
+import { piChat } from '../src/pi-chat.ts';
 import { createHandoffSummarizer } from '../src/handoff.ts';
 import type { RunInfo } from '../src/runs.ts';
 import { emptyUsage } from '../src/usage.ts';
@@ -31,7 +32,7 @@ test('a dropped connection while writing a handoff is asked again, so the real s
     },
   });
   try {
-    const summarize = createHandoffSummarizer(new ModelRegistry(runtime), () => ({ provider: 'infinite-chat-test', model: 'compactor', thinking: 'off' }), () => {}, [0, 0]);
+    const summarize = createHandoffSummarizer(piChat(new ModelRegistry(runtime)), () => ({ provider: 'infinite-chat-test', model: 'compactor', thinking: 'off' }), () => {}, [0, 0]);
     const run: RunInfo = { id: 'a1', task: 'Task', cwd: dir, model: 'infinite-chat-test/compactor', thinking: 'off', parentSession: 'main', started: 0, depth: 1, state: 'completed', guidance: [] };
     assert.equal(await summarize(run, []), 'Handoff.');
     assert.equal(calls, 2);

@@ -2,10 +2,10 @@ import { statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { Type, type Static } from 'typebox';
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
-import type { AssistantMessage } from '@earendil-works/pi-ai';
 import type { ModelRegistry } from '@earendil-works/pi-coding-agent';
 import { answer } from './ask.ts';
-import type { ModelChoice } from './types.ts';
+import { piChat } from './pi-chat.ts';
+import type { AssistantMsg, ModelChoice } from './types.ts';
 import { flat, PAGE, start, type Memory } from './memory.ts';
 import { loadImages } from './images.ts';
 import { runTranscript } from './transcript.ts';
@@ -113,7 +113,7 @@ const askParameters = Type.Object({ question: Type.String({ minLength: 1 }),
  * subagent's whole chat never enters the asking agent's context; only the answer does. */
 export const askTool = ({ memory, runs, choice, onUsage }: {
   memory: () => Memory; runs?: (id: string) => readonly AgentMessage[] | undefined;
-  choice: () => ModelChoice; onUsage?: (message: AssistantMessage, session: string) => void;
+  choice: () => ModelChoice; onUsage?: (message: AssistantMsg, session: string) => void;
 }) => ({ name: 'ask', label: 'Ask memory',
   description: `Answer one question about archived memory without loading it into context: ask('what did the user decide about X?', id, n) reads line id+n whole (n a power of 2, like zoom) and returns only the answer; ask('...', "<run id>") does the same for a subagent's whole chat. Prefer it over zoom when the text is huge and one fact or a summary is enough; zoom still gives the text itself.`,
   parameters: askParameters,
@@ -132,7 +132,7 @@ export const askTool = ({ memory, runs, choice, onUsage }: {
       archive = n === 1 ? `${id}+1|${m.root[id].kind}: ${m.root[id].text}` : m.zoom(id, n);
       note = staleFiles(m, id, archive);
     }
-    const text = await answer(registry, choice, askArchive(archive), question,
+    const text = await answer(piChat(registry), choice, askArchive(archive), question,
       message => onUsage?.(message, ctx?.sessionManager?.getSessionId() ?? ''), _signal);
     return result(text + note);
   } });

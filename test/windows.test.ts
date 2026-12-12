@@ -17,6 +17,7 @@ import { textContent } from '../src/transcript.ts';
 import { serveWindows, connectWindow, joinHeadless, listAttachableAgents, type WindowEvent } from '../src/window-bridge.ts';
 import { profileSocket, lockProfile, createProfile, profilePath } from '../src/profiles.ts';
 import { openConnectedWindow, registerConnectedRenderer } from '../src/connected-window.ts';
+import { piChat } from '../src/pi-chat.ts';
 import { createHandoffSummarizer } from '../src/handoff.ts';
 import { HANDOFF_REQUEST } from '../src/prompts.ts';
 import { removeDir } from './support.ts';
@@ -110,7 +111,7 @@ async function fixture(contextWindow = 1_000_000, maxTokens = 64_000) {
   });
   const registry = new ModelRegistry(runtime), choice = () => ({ provider: 'window-test', model: 'child', thinking: 'off' as const });
   const ledger = new UsageLedger(dir);
-  const summarize = createHandoffSummarizer(registry, choice, reply => ledger.compression(reply, 'compactor', 'owner'));
+  const summarize = createHandoffSummarizer(piChat(registry), choice, reply => ledger.compression(reply, 'compactor', 'owner'));
   const options = { settings: nested, parentSession: 'owner', usage: ledger, summarizeHandoff: summarize, windowHandoffTimeout: undefined as number | undefined,
     createSession: (options: Parameters<typeof createAgentSession>[0]) => createAgentSession({ ...options, modelRuntime: runtime, customTools: [...options?.customTools ?? [], stuck] }) };
   const children = new Children(memory, registry, choice, () => '', async text => { reports.push(text); }, text => warnings.push(text), dir, options);

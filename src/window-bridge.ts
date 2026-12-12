@@ -1,7 +1,7 @@
 import { chmodSync } from 'node:fs';
 import { createConnection, createServer, type Socket } from 'node:net';
 import { INTERRUPTED, type Children } from './agents.ts';
-import type { AgentMessage } from '@earendil-works/pi-agent-core';
+import type { Msg } from './types.ts';
 import { record } from './cache.ts';
 import { fallbackable, isAddrInUse, isWindows, removeStaleSocket, socketCandidates } from './profiles.ts';
 import { textContent } from './transcript.ts';
@@ -16,18 +16,18 @@ interface Reply { kind: 'reply'; id: number; error?: string; text?: string }
 /** A tool the subagent is running right now, with its streamed output so far. */
 export interface LiveTool { id: string; name: string; args: unknown; output?: unknown; started: number }
 /** What the subagent is doing between finished messages: its streaming reply, running tools, and your messages it has not read yet. */
-export interface LiveState { state: string; model: string; streaming?: AgentMessage; tools: LiveTool[]; agents?: number; queued?: string[] }
+export interface LiveState { state: string; model: string; streaming?: Msg; tools: LiveTool[]; agents?: number; queued?: string[] }
 /**
  * `from` marks the conversation itself (your messages and the agent's replies); other messages have no `from`.
  * `message` carries the agent's own messages (replies with tool calls, tool results) so the window can draw them with Pi's components.
  */
 export interface WindowEvent {
   kind: 'event'; name: 'started' | 'message' | 'status' | 'finished'; text: string; from?: 'user' | 'agent';
-  message?: AgentMessage; live?: LiveState;
+  message?: Msg; live?: LiveState;
 }
 type Frame = Request | Reply | WindowEvent;
 const errorText = (error: unknown) => error instanceof Error ? error.message : String(error);
-const isMessage = (value: unknown): value is AgentMessage => record(value) && (value.role === 'assistant' || value.role === 'toolResult') && Array.isArray(value.content);
+const isMessage = (value: unknown): value is Msg => record(value) && (value.role === 'assistant' || value.role === 'toolResult') && Array.isArray(value.content);
 const isLive = (value: unknown): value is LiveState => record(value) && typeof value.state === 'string' && typeof value.model === 'string'
   && (value.streaming === undefined || isMessage(value.streaming))
   && Array.isArray(value.tools) && value.tools.every(t => record(t) && typeof t.id === 'string' && typeof t.name === 'string' && typeof t.started === 'number')
@@ -58,7 +58,7 @@ function clipContent(content: unknown): unknown {
   return content.map(part => !record(part) ? part : part.type === 'text' && typeof part.text === 'string' ? { ...part, text: shorten(part.text, 50_000) }
     : part.type === 'image' ? { type: 'text', text: '[image]' } : part);
 }
-const clip = (message: AgentMessage) => ({ ...message, content: clipContent('content' in message ? message.content : []) }) as AgentMessage;
+const clip = (message: Msg) => ({ ...message, content: clipContent('content' in message ? message.content : []) }) as Msg;
 const clipOutput = (output: unknown) => record(output) ? { ...output, content: clipContent(output.content) } : output;
 /**
  * Huge tool arguments (a large file write) would choke the socket; the window then falls back to text.
@@ -113,7 +113,7 @@ async function serveWindowsAt(path: string, children: Children, available: () =>
     if (closing) { socket.destroy(); return; }
     connections.add(socket);
     let child: string | undefined, attached = false, cursor = 0, firstUser = true, lastStatus = '', ending = false;
-    let finalMessages: AgentMessage[] | undefined;
+    let finalMessages: Msg[] | undefined;
     const controller = new AbortController();
     let queue = Promise.resolve();
     const track = (promise: Promise<void>) => { work.add(promise); void promise.finally(() => work.delete(promise)).catch(() => {}); };
@@ -188,7 +188,7 @@ async function serveWindowsAt(path: string, children: Children, available: () =>
       track(queue);
     });
     /** Main-agent guidance and child reports reach the session as user messages too; only what the user sent, from any view, shows as theirs. */
-    const drainMessages = (messages: AgentMessage[], info: RunInfo) => {
+    const drainMessages = (messages: Msg[], info: RunInfo) => {
       // The window's handoff, written once the conversation ended, is for the main agent: the window shows the conversation only.
       const end = info.handoff ? messages.findIndex(message => message.role === 'user' && textContent(message.content).startsWith(HANDOFF_REQUEST)) : -1;
       const displayable = (end < 0 ? messages : messages.slice(0, end)).filter(message => message.role === 'user' || message.role === 'assistant' || message.role === 'toolResult');
@@ -346,7 +346,7 @@ export async function listAttachableAgents(directory: string, timeout = 2000): P
  * then `complete`, so the main agent gets the handoff. Connects up front, so a missing session fails before the prompt.
  */
 export async function joinHeadless(directory: string) {
-  let last: AgentMessage | undefined;
+  let last: Msg | undefined;
   let settle: (outcome: { ended?: string; lost?: true }) => void = () => {};
   const outcome = new Promise<{ ended?: string; lost?: true }>(resolve => { settle = resolve; });
   const connection = await connectWindow(directory, event => {

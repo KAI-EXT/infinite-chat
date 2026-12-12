@@ -1,17 +1,11 @@
 import { setTimeout as sleep } from 'node:timers/promises';
-import { clampThinkingLevel, isRetryableAssistantError, type Api, type AssistantMessage, type Message, type Model } from '@earendil-works/pi-ai';
-import type { ModelChoice, ThinkingLevel } from './types.ts';
-import type { ModelRegistry } from '@earendil-works/pi-coding-agent';
+import type { AssistantMsg, ModelChoice, Msg, ThinkingLevel } from './types.ts';
+import { reasoningFor, type Chat } from './chat.ts';
 import { COMPACT, compaction, IMPORT_GUIDANCE, tooLong } from './prompts.ts';
 import { bytes, cut, Refused, type Compressor } from './memory.ts';
 import { cachePayload, splitView } from './cache.ts';
 import { DEFAULT_SETTINGS } from './settings.ts';
 
-/** A level the model can't take would be sent as no level, which Sonnet 5.5 runs at high effort; Pi's own sessions clamp the same way. */
-export const reasoningFor = (model: Model<Api>, level: ThinkingLevel) => {
-  const thinking = clampThinkingLevel(model, level);
-  return thinking === 'off' ? undefined : thinking;
-};
 const WARM_MS = 4 * 60_000; // Anthropic's short cache lives 5 minutes from its last use.
 
 /** Parallel calls can't read a cache entry that isn't written yet, so one call primes a cold prefix and the rest wait until it answers.
@@ -43,7 +37,7 @@ function primeFirst() {
 }
 /** A concurrency-limited gateway answers 429 with its own retry hint (`retry-after: 5`); re-asking every second only feeds the jam. */
 const RATE_DELAYS = [5_000, 15_000];
-const rateLimited = (reply: AssistantMessage) =>
+const rateLimited = (reply: AssistantMsg) =>
   reply.stopReason === 'error' && /429|rate.?limit|并发已满/i.test(reply.errorMessage ?? '');
 
 /** A max-effort model can spend its whole token budget on reasoning and be cut off before any summary line —
@@ -54,31 +48,31 @@ const STEP_DOWN: Partial<Record<ThinkingLevel, ThinkingLevel>> = { max: 'high', 
 
 /** Pi's agent loop retries a dropped connection itself; streamSimple doesn't, so a transient error is asked again before it surfaces.
  * A rate-limited reply waits on the rate delays instead: the pool frees on the gateway's `retry-after` timescale, not a second's. */
-export async function retryTransient(ask: () => Promise<AssistantMessage>, onReply: (reply: AssistantMessage) => void,
+export async function retryTransient(chat: Chat, ask: () => Promise<AssistantMsg>, onReply: (reply: AssistantMsg) => void,
   delays: readonly number[] = [1000, 2000], signal?: AbortSignal, rateDelays: readonly number[] = RATE_DELAYS) {
   for (let retry = 0; ; retry++) {
     const reply = await ask();
     onReply(reply);
     const waits = rateLimited(reply) ? rateDelays : delays;
-    if (retry >= waits.length || !isRetryableAssistantError(reply)) return reply;
+    if (retry >= waits.length || !chat.retryable(reply)) return reply;
     await sleep(waits[retry], undefined, { signal });
   }
 }
 
 /** The model is asked for 512 bytes; `accepted` is the longest line kept without a retry (the profile's summary size tolerance). */
-export function createCompressor(registry: ModelRegistry, choice: () => ModelChoice,
-  onUsage: (message: AssistantMessage) => void = () => {}, accepted = () => DEFAULT_SETTINGS.summaryAcceptBytes,
+export function createCompressor(chat: Chat, choice: () => ModelChoice,
+  onUsage: (message: AssistantMsg) => void = () => {}, accepted = () => DEFAULT_SETTINGS.summaryAcceptBytes,
   retryDelays?: readonly number[]): Compressor {
   const gate = primeFirst();
   return async (input, signal) => {
     const selected = choice();
-    const model = registry.find(selected.provider, selected.model);
+    const model = chat.find(selected.provider, selected.model);
     if (!model) throw new Error(`Compactor model unavailable: ${selected.provider}/${selected.model}. Use /infinite-chat model.`);
-    const baseThinking = reasoningFor(model, selected.thinking);
+    const baseThinking = reasoningFor(chat, model, selected.thinking);
     let thinking = baseThinking;
     const step = `${input.historical ? IMPORT_GUIDANCE + '\n\n' : ''}${compaction(input)}`;
     // OpenAI joins text blocks with nothing between them, so the task starts its own paragraph after the view.
-    const messages: Message[] = [{ role: 'user', content: [{ type: 'text', text: input.context }, { type: 'text', text: `\n\n${step}` }], timestamp: Date.now() }];
+    const messages: Msg[] = [{ role: 'user', content: [{ type: 'text', text: input.context }, { type: 'text', text: `\n\n${step}` }], timestamp: Date.now() }];
     const view = splitView(input.context);
     const prefix = model.api === 'anthropic-messages' && view.length > 1 ? `${model.provider}/${model.id}/${baseThinking ?? 'off'}\n${view.slice(0, -1).join('')}` : undefined;
     const tries: string[] = [];
@@ -86,7 +80,7 @@ export function createCompressor(registry: ModelRegistry, choice: () => ModelCho
     const ask = async () => {
       const warmed = prefix ? await gate(prefix, signal) : () => {};
       try {
-        const stream = registry.streamSimple(model, { systemPrompt: COMPACT, messages }, {
+        const stream = chat.streamSimple(model, { systemPrompt: COMPACT, messages }, {
           // A shared session id is the OpenAI prompt-cache key; SSE because over a websocket Codex would chain unrelated parallel calls on one cached connection.
           sessionId: 'infinite-chat-compactor', transport: 'sse',
           reasoning: thinking, signal, cacheRetention: 'short',
@@ -97,19 +91,19 @@ export function createCompressor(registry: ModelRegistry, choice: () => ModelCho
         return await stream.result();
       } finally { warmed(false); }
     };
-    const answer = () => retryTransient(ask, onUsage, retryDelays, signal);
+    const answer = () => retryTransient(chat, ask, onUsage, retryDelays, signal);
     for (let attempt = 0; attempt < 5; attempt++) {
       const reply = await answer();
       // A stop reason means the model answered: a refusal or a content filter, which asking again repeats.
       // A provider's own 'error' stop (Mistral) is a failure on its side, not an answer: a plain error, tried again later.
-      if (reply.stopReason === 'error' && reply.rawStopReason !== undefined && reply.rawStopReason !== 'error' && !isRetryableAssistantError(reply))
+      if (reply.stopReason === 'error' && reply.rawStopReason !== undefined && reply.rawStopReason !== 'error' && !chat.retryable(reply))
         throw new Refused(reply.errorMessage ?? `Compactor stopped: ${reply.rawStopReason}`);
       if (reply.stopReason === 'error' || reply.stopReason === 'aborted') throw new Error(reply.errorMessage ?? `Compactor ${reply.stopReason}`);
       // A reply cut off at the token limit, or one that calls a tool, is no summary: ask again, but not the same
       // way — a wall of reasoning cut at `length` repeats forever unchanged. The hint stays once it is in, so
       // every later try (also after a tooLong exchange) reads it; only the effort keeps stepping down.
       if (reply.stopReason === 'length' || reply.content.some(c => c.type === 'toolCall')) {
-        thinking = thinking ? reasoningFor(model, STEP_DOWN[thinking] ?? thinking) : undefined;
+        thinking = thinking ? reasoningFor(chat, model, STEP_DOWN[thinking] ?? thinking) : undefined;
         if (!hinted) { hinted = true; messages.push({ role: 'user', content: LENGTH_HINT, timestamp: Date.now() }); }
         continue;
       }

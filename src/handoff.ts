@@ -1,7 +1,7 @@
-import type { ModelRegistry } from '@earendil-works/pi-coding-agent';
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
-import type { AssistantMessage } from '@earendil-works/pi-ai';
-import { reasoningFor, retryTransient } from './compactor.ts';
+import type { AssistantMsg } from './types.ts';
+import { reasoningFor, type Chat } from './chat.ts';
+import { retryTransient } from './compactor.ts';
 import type { ModelChoice } from './types.ts';
 import { HANDOFF } from './prompts.ts';
 import { undelivered, type RunInfo } from './runs.ts';
@@ -30,10 +30,10 @@ function formatEvidence({ run, messages, transcriptError }: HandoffEvidence) {
 }
 
 /** Summarize in one call when possible; otherwise fold chunks with the prior handoff included in the budget. */
-export function createHandoffSummarizer(registry: ModelRegistry, choice: () => ModelChoice,
-  usage: (message: AssistantMessage) => void, retryDelays?: readonly number[]) {
+export function createHandoffSummarizer(chat: Chat, choice: () => ModelChoice,
+  usage: (message: AssistantMsg) => void, retryDelays?: readonly number[]) {
   return async (run: RunInfo, messages: AgentMessage[], descendants: HandoffEvidence[] = [], signal?: AbortSignal) => {
-    const selected = choice(), model = registry.find(selected.provider, selected.model);
+    const selected = choice(), model = chat.find(selected.provider, selected.model);
     if (!model) throw new Error('Profile compactor model unavailable');
     const transcript = Buffer.from([{ run, messages }, ...descendants].map(formatEvidence).join('\n\n'));
     const maxTokens = Math.min(OUTPUT_TOKENS, model.maxTokens, Math.floor(model.contextWindow / 4));
@@ -51,10 +51,10 @@ export function createHandoffSummarizer(registry: ModelRegistry, choice: () => M
       let end = Math.min(transcript.length, offset + available);
       // Keep multibyte characters intact at chunk boundaries.
       while (end < transcript.length && (transcript[end] & 0xc0) === 0x80) end--;
-      const reply = await retryTransient(() => registry.streamSimple(model, {
+      const reply = await retryTransient(chat, () => chat.streamSimple(model, {
         systemPrompt: HANDOFF,
         messages: [{ role: 'user', timestamp: Date.now(), content: prefix + transcript.subarray(offset, end).toString('utf8') }],
-      }, { reasoning: reasoningFor(model, selected.thinking), maxTokens, signal: AbortSignal.any([AbortSignal.timeout(300_000), ...signal ? [signal] : []]) }).result(), usage, retryDelays, signal);
+      }, { reasoning: reasoningFor(chat, model, selected.thinking), maxTokens, signal: AbortSignal.any([AbortSignal.timeout(300_000), ...signal ? [signal] : []]) }).result(), usage, retryDelays, signal);
       summary = handoffText(reply);
       offset = end;
     }
@@ -63,7 +63,7 @@ export function createHandoffSummarizer(registry: ModelRegistry, choice: () => M
 }
 
 /** A handoff reply's text; a failed, cut-off, empty or tool-calling reply throws. */
-export function handoffText(reply: AssistantMessage) {
+export function handoffText(reply: AssistantMsg) {
   if (reply.stopReason === 'error' || reply.stopReason === 'aborted') throw new Error(reply.errorMessage ?? reply.stopReason);
   if (reply.stopReason === 'length') throw new Error('Handoff hit the model output limit before finishing');
   // A reply that calls a tool isn't finished: its text is a preamble, not the handoff.

@@ -14,6 +14,8 @@ import { join } from 'node:path';
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import { convertToLlm, ModelRegistry, ModelRuntime } from '@earendil-works/pi-coding-agent';
 import { cachePayload } from '../src/cache.ts';
+import { piChat } from '../src/pi-chat.ts';
+import { piMessages } from '../src/pi-messages.ts';
 import { createCompressor } from '../src/compactor.ts';
 import { Memory } from '../src/memory.ts';
 import { COMPACT, MASTER } from '../src/prompts.ts';
@@ -99,7 +101,7 @@ test('turns and compactions read nearly all their input from the cache, also aft
     models: [{ id: 'claude', name: 'Fake', reasoning: false, input: ['text'], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 200_000, maxTokens: 1000 }] });
   const registry = new ModelRegistry(runtime), model = registry.find('fake', 'claude')!, store = ramStore();
   const open = async () => new Memory({ directory: dir, store, saved: await store.load() },
-    createCompressor(registry, () => ({ provider: 'fake', model: 'claude', thinking: 'off' })), () => {});
+    createCompressor(piChat(registry), () => ({ provider: 'fake', model: 'claude', thinking: 'off' })), () => {});
   const assistant = (content: Extract<AgentMessage, { role: 'assistant' }>['content']): AgentMessage =>
     ({ role: 'assistant', content, api: model.api, provider: 'fake', model: 'claude', stopReason: 'stop', usage: emptyUsage(), timestamp: Date.now() });
   let memory = await open(), previous: AgentMessage[] = [], long = false;
@@ -114,7 +116,7 @@ test('turns and compactions read nearly all their input from the cache, also aft
     logMessage(memory, task);
     for (let step = 0; ; step++) {
       fake.as(step === 0 && long ? 'turn after a long one' : 'turn');
-      const reply = await registry.streamSimple(model, { messages: convertToLlm(buildContext([], run, view, MASTER, previous)) }, { onPayload: payload => cachePayload(payload) }).result();
+      const reply = await registry.streamSimple(model, { messages: convertToLlm(piMessages(buildContext([], run, view, MASTER, previous))) }, { onPayload: payload => cachePayload(payload) }).result();
       assert.equal(reply.stopReason, 'stop', reply.errorMessage);
       const next = step < steps ? assistant([{ type: 'toolCall', id: `t${step}`, name: 'zoom', arguments: { query: text('tool', 20, 400) } }])
         : assistant([{ type: 'text', text: text('talk', 100, 2500) }]);

@@ -4,11 +4,16 @@ import { mkdtempSync, readdirSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { crc32, deflateSync } from 'node:zlib';
-import { saveImages } from '../src/images.ts';
+import { resizeImage } from '@earendil-works/pi-coding-agent';
+import { saveImages as saveToStore } from '../src/images.ts';
 import { Memory, PAGE } from '../src/memory.ts';
 import { memoryTools } from '../src/tools.ts';
 import { logMessage, textContent } from '../src/transcript.ts';
 import { removeDir } from './support.ts';
+
+/** The resizer the pi layer hands `saveImages`: Pi's own Photon resizer. */
+const shrink = (data: string, mimeType: string, limits: Parameters<typeof resizeImage>[2]) => resizeImage(Buffer.from(data, 'base64'), mimeType, limits);
+const saveImages = (store: Parameters<typeof saveToStore>[0], content: unknown) => saveToStore(store, content, shrink);
 
 /** An RGB PNG whose pixels come from `pixel`. */
 function png(width: number, height: number, pixel: (x: number, y: number) => [number, number, number]) {

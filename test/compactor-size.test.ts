@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createAssistantMessageEventStream, type AssistantMessage } from '@earendil-works/pi-ai';
 import { ModelRegistry, ModelRuntime } from '@earendil-works/pi-coding-agent';
+import { piChat } from '../src/pi-chat.ts';
 import { createCompressor } from '../src/compactor.ts';
 import { compaction } from '../src/prompts.ts';
 import { createHandoffSummarizer } from '../src/handoff.ts';
@@ -42,7 +43,7 @@ async function attempts(first: number, { source = 'user: ' + 'a long message '.r
     },
   });
   try {
-    const compress = createCompressor(new ModelRegistry(runtime), () => ({ provider: 'infinite-chat-test', model: 'compactor', thinking: 'off' }), undefined,
+    const compress = createCompressor(piChat(new ModelRegistry(runtime)), () => ({ provider: 'infinite-chat-test', model: 'compactor', thinking: 'off' }), undefined,
       accepted === undefined ? undefined : () => accepted);
     const line = await compress({ context: '<chat>\n</chat>', source, part: merge ? { l: 1, i: 0 } : { l: 0, i: 0 } }, new AbortController().signal);
     return { calls, bytes: line.length };
@@ -111,7 +112,7 @@ test('handoffs clamp the compactor\'s thinking level too', async () => {
     },
   });
   try {
-    const summarize = createHandoffSummarizer(new ModelRegistry(runtime), () => ({ provider: 'infinite-chat-test', model: 'compactor', thinking: 'off' }), () => {});
+    const summarize = createHandoffSummarizer(piChat(new ModelRegistry(runtime)), () => ({ provider: 'infinite-chat-test', model: 'compactor', thinking: 'off' }), () => {});
     const run: RunInfo = { id: 'a1', task: 'Task', cwd: dir, model: 'infinite-chat-test/compactor', thinking: 'off', parentSession: 'main', started: 0, depth: 1, state: 'completed', guidance: [] };
     assert.equal(await summarize(run, []), 'Handoff.');
     assert.equal(sent, 'low', 'the fixture asks for "off"');

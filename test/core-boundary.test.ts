@@ -12,17 +12,18 @@ const ADAPTERS = ['pi', 'dsh'];
 
 /** Files that must be harness-free. Add a file here as it moves into core. */
 const CORE = [
-  'browser.ts', 'cache.ts', 'checkpoint.ts', 'i18n.ts', 'inbox.ts', 'memory.ts', 'profiles.ts',
-  'prompts.ts', 'sessions.ts', 'settings.ts', 'store.ts', 'title.ts', 'types.ts',
+  'ask.ts', 'browser.ts', 'cache.ts', 'chat.ts', 'checkpoint.ts', 'compactor.ts', 'i18n.ts', 'images.ts',
+  'inbox.ts', 'memory.ts', 'profiles.ts', 'prompts.ts', 'sessions.ts', 'settings.ts', 'store.ts',
+  'title.ts', 'transcript.ts', 'types.ts', 'usage.ts',
 ];
 
-/** Still coupled, mostly through pi types. Phase 2 (`Msg` / `Usage` / `ChatRegistry`) empties this list;
- * until then it may only shrink — delete the line when you un-couple the file, never add one. */
+/** Still coupled. Phase 2 (`Msg` / `Usage` / `ChatRegistry`) empties this list; until then it may only shrink —
+ * delete the line when you un-couple the file. `pi-messages.ts` is the crossing and belongs here by design. */
 const PI_COUPLED = [
-  'agent-view.ts', 'agents.ts', 'ask.ts', 'compactor.ts', 'connected-window.ts', 'handoff.ts',
-  'images.ts', 'import/job.ts', 'import/multi-select.ts', 'import/sources.ts', 'import/ui.ts',
-  'index.ts', 'inspector.ts', 'menu.ts', 'navigation.ts', 'report-message.ts', 'runs.ts',
-  'settings-page.ts', 'tools.ts', 'transcript.ts', 'usage.ts', 'window-bridge.ts',
+  'agent-view.ts', 'agents.ts', 'connected-window.ts', 'handoff.ts', 'import/job.ts',
+  'import/multi-select.ts', 'import/sources.ts', 'import/ui.ts', 'index.ts', 'inspector.ts', 'menu.ts',
+  'navigation.ts', 'pi-chat.ts', 'pi-messages.ts', 'report-message.ts', 'runs.ts', 'settings-page.ts',
+  'tools.ts', 'window-bridge.ts',
 ];
 
 const HARNESS = /^@(earendil-works|deepseek-ai)\//;
