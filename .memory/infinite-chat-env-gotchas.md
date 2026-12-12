@@ -16,5 +16,7 @@ type: memory
 - pi -p 下扩展 session_start 抛错时 pi 仍 exit 0，只在 stderr/会话里留 extension_error——冒烟脚本不能只看退出码。pi -r 是交互式 resume picker（列出当前目录会话），非严格自动选最新；无 UI 时才自动取 mtime 最新。
 - checkpoint 仓库初始化不能用 `git init -b main`（git 2.28 才引入；UOS 机器是 2.20.1）：改 `init -q` + `symbolic-ref HEAD refs/heads/main`，任意版本等效（src/checkpoint.ts，72c17ef）；测试夹具同款。
 - macOS 上 sun_path 限制 103 字节，默认 tmpdir 前缀 ~49 字符：socket 相关测试的临时目录在 darwin 下要放 `/tmp`（support.ts 同款做法）。
+- dsh 侧本机安装（2026-12-12）：`dsh plugin --profile <p> add /abs/path` 会把包塞进 `package.json` 的 `dependencies`(link:) **和** `dsh.profile.bundles`；因为插件自带 `dsh.bundle.patch`，bundle 层的 `cordis.patch.yml` 已含 insert + compaction 配置，此时**再在 profile 自己的 patch 里写 `insert: infinite-chat` 就会注册两份**（dump-config 出两个条目）。profile patch 只补本机路由（agent-default-model / llm-deepseek disabled）。已装 headless/web/acp；desktop profile 被 CLI 硬拦（`profile "desktop" is managed exclusively by the Electron application`，lib/bin-*.js:35），且它没有自己的 node_modules，只能在 Electron app 内装。
+- dsh 自动读 `~/.dsh/.env` 与 `~/.dsh/.credentials.yaml`（magpie 的 `MAGPIE_GATEWAY_KEY` 就在其中）：验证 key 路由时不必手工 export；`env -u MAGPIE_GATEWAY_KEY` 仍能跑通即证明。headless profile 原本没有 agent-default-model，会落到 dsh-base 的 deepseek-official 并报 MISSING_CREDENTIAL/NO_ADAPTER，需补 magpie 路由。
 
 **Related**: [[infinite-chat-plugin-design]]
