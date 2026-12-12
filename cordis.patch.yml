@@ -1,0 +1,15 @@
+# The infinite-chat bundle layer.
+#
+# Two jobs. Insert the plugin, and take dsh's own compaction out of the way: infinite-chat summarizes between
+# turns and rewrites the model-visible history into its memory view, so a second summarizer would rewrite the
+# same range from a different view of the conversation. `auto: false` leaves the `compaction` service in place
+# (nothing else injects it), and `command-compact` is disabled so `/compact` cannot fight the view either.
+- insert:
+    - id: infinite-chat
+      name: infinite-chat
+      config: {}
+- id: compaction-basic
+  config:
+    auto: false
+- id: command-compact
+  disabled: true

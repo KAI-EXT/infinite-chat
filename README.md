@@ -2,10 +2,10 @@
 
 简体中文 | [English](README.en.md)
 
-一个 Pi 扩展,为每个配置档案 (profile) 提供一段无尽对话,通过摘要树 (summary tree) 而非上下文压缩 (compaction) 来记忆内容。本项目基于 [pi-optchat](https://github.com/jonaslsaa/pi-optchat) 重建,新增了按目录区分的配置档案、会话绑定,以及对 ohos 的一等公民支持。
+一个 Pi 扩展(同时也是 DeepSeek Harness 插件),为每个目录提供一段无尽对话,通过摘要树 (summary tree) 而非上下文压缩 (compaction) 来记忆内容。本项目基于 [pi-optchat](https://github.com/jonaslsaa/pi-optchat) 重建,新增了按目录区分的配置档案、会话绑定,以及对 ohos 的一等公民支持。
 
 > 整理、压缩、主会话控制的内部逻辑详见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
-> 同一仓库同时支持 Pi 与 DeepSeek Harness (dsh) 的移植设计见 [docs/PORTING-TO-DSH.md](docs/PORTING-TO-DSH.md)。
+> 同一仓库同时支持 Pi 与 DeepSeek Harness (dsh) 的移植说明见 [docs/PORTING-TO-DSH.md](docs/PORTING-TO-DSH.md)。
 
 ## 与 pi-optchat 的差异
 
@@ -45,6 +45,30 @@ pi install /path/to/infinite-chat
 不会自动复制任何内容。旧配置档案保留在 `~/.optchat`,直到你手动转换:配置档案选择器 (`/infinite-chat profile`) 会显示一个 `── Old profiles from ~/.optchat (select to convert)…` 分区,列出尚未转换的配置档案。选中一项会将其复制到 `~/.infinite-chat`（原件保持不动;失效的锁套接字和锁文件不会被复制）并立即打开。同一菜单中还有一次性的「Convert all」（全部转换）入口。
 
 恢复 pi-optchat 绑定的会话无需任何手动选择即可工作:恢复时按需转换所绑定的配置档案。转换后的配置档案没有记录所属目录,因此会出现在每个目录的选择器中,直到你打开其中一个——一旦打开,它就归属于该目录。设置 `INFINITE_CHAT_NO_LEGACY=1` 可完全隐藏旧配置档案。
+
+## 在 DeepSeek Harness (dsh) 上使用
+
+同一个仓库也是 dsh `0.2.2-rc.5` 的插件。记忆引擎、提示词、摘要规则是同一份源码;dsh 侧只换了三块——模型调用(`src/dsh/chat.ts`)、消息形状(`src/dsh/messages.ts`)、以及「模型看到什么」的落点(`src/dsh/view.ts`)。
+
+```sh
+npm install && npm run build                    # 装依赖、生成 lib/index.js
+dsh plugin --profile <name> add /abs/path/to/infinite-chat
+```
+
+`dsh plugin add` 只做链接（`link:`），不会替你装宿主侧依赖；插件用 peer 解析宿主的 `@deepseek-ai/*`，所以克隆后要先 `npm install`，否则加载时会 `Cannot find package '@deepseek-ai/dsh-llm'`。
+
+安装后该 bundle 的 `cordis.patch.yml` 会做三件事:插入插件、把 dsh 内建的自动压缩关掉(`compaction-basic.auto: false`)、禁用 `/compact`——因为 InfiniteChat 自己就是压缩器,两套摘要会互相改写同一段历史。
+
+用起来是 pi 侧那套配方:
+
+- 模型只看见**记忆视图**(`<chat>` 里一行一条),超预算时最旧的行合并;视图变化时**原位替换**同一个节点,而不是每轮追加一份。
+- 视图下面保留**上一轮问答原文**(`keeperKB`,默认 32 KB),再往下的历史都在视图里,用工具按需拉回:`zoom`、`date`、`search`、`ask`。
+- 摘要、`ask` 都走压缩器模型:配置里的 `compactor` 为空时就用当前会话自己的模型。
+- 记忆落在 `$DSH_HOME/infinite-chat/workspaces/<目录名>-<哈希>/`,按工作目录共享——同一目录的多次会话共有一段记忆。
+- `/infinite-chat` 命令:`stats`(默认)、`find <文本>`、`zoom <id> [n]`、`usage`、`settings`。
+- 配置项(`lang` / `viewKB` / `keeperKB` / `summaries` / `compactor.*`)由 schema 直接投影到 dsh 的设置页。
+
+**没有移植**:配置档案(profile 目录、锁、重命名、旧档案转换)、双窗桥、pi 会话导入、子代理(`agents.ts` 整块是 pi 的会话 API 写的;dsh 自带的 subagent 工具可用)。工作目录请只让一个 dsh 进程写:两个进程同时开同一目录会让记忆日志出现重复序号。
 
 ## 目录作用域
 

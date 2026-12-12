@@ -1,6 +1,6 @@
 # infinite-chat × DeepSeek Harness：单仓库双 harness 移植设计
 
-> 状态：设计草案（未动代码）。目标读者：实现者。
+> 状态：**已实现并在 dsh 上跑通**（阶段 0–2 与 dsh 侧最小闭环；见 §9 的验收记录）。下文保留设计与实测依据，改动处标注「已落」。
 > 依据：dsh `0.2.2-rc.5`（本机 `@deepseek-ai/dsh`）源码 + 本仓库 `src/` 审计。文末附证据索引。
 
 ## 1. 结论摘要
@@ -68,15 +68,17 @@ infinite-chat/
     inbox.ts checkpoint.ts browser.ts sessions.ts title.ts usage.ts
     transcript.ts compactor.ts ask.ts images.ts
     handoff.ts runs.ts tools.ts import/{job,sources}.ts   # 仍耦合：见下
-  src/pi/               # ← pi 适配层（现 index.ts/agents.ts/UI 迁入）
-    index.ts agents.ts window-bridge.ts sessions.ts menu.ts settings-page.ts
-    inspector.ts agent-view.ts connected-window.ts navigation.ts report-message.ts
-    import/{ui,multi-select}.ts    # pi-tui 组件
-  src/dsh/              # ← dsh 适配层（全新）
-    plugin.ts tools.ts compactor.ts subagents.ts client/
-  lib/                  # 构建产物（dsh 用；pi 仍直读 src/*.ts）
-  test/                 # 现有测试；新增 core-boundary.test.ts
+  src/pi/               # 计划中：现 index.ts/agents.ts/UI 迁入 —— 实际未搬（见下）
+  src/dsh/              # ← dsh 适配层（已落）
+    index.ts            # 插件本体：config、workspace→Memory、pre-step 投影、session/event 记日志、工具、命令
+    chat.ts             # Chat 端口的 dsh 实现（prepareCall → stream → BlockAssembler；clamp/retryable 自持）
+    messages.ts         # dsh 消息 ↔ core Msg 的唯一跨界点（对应 pi 的 pi-messages.ts）
+    view.ts             # 视图节点的定位、写入、折叠边界（本文件是 dsh 侧最需要守护的规则）
+  lib/index.js          # 构建产物（esbuild 单文件，随仓库提交；pi 仍直读 src/*.ts）
+  test/                 # 现有测试 + core-boundary.test.ts + dsh-view/dsh-messages
 ```
+
+**实际偏差：没搬 `src/pi/`。** 计划里把 pi 侧 11 个文件搬进 `src/pi/` 只是为了让目录对称，代价是 300 多处相对 import 与 40 多个测试的路径改动，收益为零——`core-boundary.test.ts` 已经用测试钉死了边界（`src/dsh/` 被 `sources()` 跳过）。因此 pi 入口仍是 `pi.extensions: ./src/index.ts`，dsh 入口是 `main: ./lib/index.js`，两侧互不干扰。真要做目录对称，等 dsh 侧稳定后再说。
 
 **边界靠测试钉死**（第 0 阶段就落）：`test/core-boundary.test.ts` 扫描 `src/*.ts`（不含子目录），断言 0 处 `from '@earendil-works/`、0 处 `from '@deepseek-ai/`。这条测试比目录约定更可靠——迁移过程中任何一次误 import 立刻红。
 
@@ -97,23 +99,22 @@ infinite-chat/
 {
   "name": "infinite-chat",
   "type": "module",
-  "pi":   { "extensions": ["./src/pi/index.ts"] },        // pi 侧：源码直发，保持现状
-  "main": "./lib/dsh/plugin.js",                          // dsh 侧：预编译
-  "exports": {
-    ".":            "./lib/dsh/plugin.js",
-    "./package.json": "./package.json",
-    "./locale/*.json": "./locale/*.json"
-  },
-  "dsh": { "bundle": { "patch": "./cordis.patch.yml" } },
-  "engines": { "node": ">=22.19.0", "dsh": "~0.2.2-rc.5" },
-  "files": ["src", "lib", "cordis.patch.yml", "locale", "README.md", "LICENSE"],
+  "pi":   { "extensions": ["./src/index.ts"] },   // pi 侧：源码直发，路径不动
+  "main": "./lib/index.js",                      // dsh 侧：预编译单文件
+  "dsh":  { "bundle": { "patch": "./cordis.patch.yml" } },
+  "engines": { "node": ">=22.19.0", "dsh": ">=0.2.2-rc.5 <0.3.0" },
+  "files": ["src", "lib", "cordis.patch.yml", "README.md", "LICENSE", "docs"],
   "scripts": {
-    "build": "tsc -p tsconfig.dsh.json",
+    "build": "esbuild src/dsh/index.ts --bundle --format=esm --platform=node --target=node22 --packages=external --outfile=lib/index.js",
     "check": "tsc --noEmit",
     "test":  "tsx --import ./test/support.ts --test test/*.test.ts"
   }
 }
 ```
+
+- **没有 `exports`**：先加 `main` 就够 dsh 的 `import('<pkg>')` 找到入口；`exports` 一旦存在，pi 的 `./src/index.ts` 相对入口会被它拦住（未声明的子路径不可达），属于自伤。真要发 client 半再加 `./client` 子路径。
+- **`lib/index.js` 随仓库提交**：这个仓库是按路径安装的（`dsh plugin add /abs/path` 只做 link，不跑构建），不提交就等于装了个空壳。`npm run build` 重生成，89 KB。
+- **peer 共享**：`@deepseek-ai/{cordis,dsh-llm,dsh-session,dsh-tools,dsh-agent,dsh-commands,schemastery}` 写进 `peerDependencies` 并同步进 `devDependencies`（前者拿宿主实例，后者供 `tsc` 与本地冒烟）。
 
 - **为什么需要 `engines.dsh`**：声明了就只按它判定兼容；不声明会逐个检查 `peerDependencies` 里的 `@deepseek-ai/dsh*` range，容易误伤。rc 版本会参与匹配。
 - **为什么 dsh 要 `lib/`**：dsh 从 `node_modules` 加载插件包，源码 `.ts` 依赖宿主 Node 的类型剥离行为，不可控；预编译 + `.d.ts` 是官方 bundle 的既有形状。pi 侧继续源码直发（现状，`files` 含 `src`）。
@@ -121,22 +122,21 @@ infinite-chat/
 
 ### 4.3 dsh 挂载层 `cordis.patch.yml`
 
+已落地的就是仓库根的 `cordis.patch.yml`：
+
 ```yaml
 - insert:
     - id: infinite-chat
       name: infinite-chat
-      config:
-        viewKB: 128
-        lang: en
-        jobs: 8
-        # compactor/subagent 模型选择见 6.4
-- id: compaction-basic        # 禁用 dsh 内建自动压缩（我们自己的 Memory 就是压缩器）
-  config: { auto: false }
-- id: command-compact
-  disabled: true              # 避免 /compact 往 surface 里塞 dsh 式摘要把视图搅乱
+      config: {}
+- id: compaction-basic       # 关掉 dsh 内建自动压缩：Memory 自己就是压缩器
+  config:
+    auto: false
+- id: command-compact        # 连带 /compact 一起禁，免得它往 surface 塞 dsh 式摘要
+  disabled: true
 ```
 
-`disabled: true` 与 `auto: false` 的最终取舍需实测一次 `dsh --profile web --dump-config` 确认条目 id（见 §11 开放问题 1）。
+条目 id 已用 `dsh --profile <name> --dump-config` 核对（输出里带 `# == @deepseek-ai/dsh-base, patched by infinite-chat`）。注意 patch 是**整条 config 替换而非深合并**，所以 `auto: false` 会让 compaction-basic 的其余字段回到 `resolveConfig` 默认值——这正是想要的。不要 disable 整个 `compaction-basic` 插件（`command-compact` 要 inject 它提供的 `compaction` 服务），除非连 `/compact` 也不要。
 
 ## 5. 三个关键技术判断
 
@@ -159,11 +159,24 @@ export interface PromptContext {
 
 与 pi 的差异要点：pi 是把 `<chat>` 文本块插进**当前用户消息**的第一个 content 块（`transcript.ts:166-180`），前缀永远稳定；dsh 的快照是**独立节点**，位置在 retained history 之后。
 
-**待验证（P0，影响缓存成本）**：快照文本变化时，agent-loop 是「原位替换上一份快照」还是「追加新节点」。
-- 若**原位替换**：Anthropic 侧等于每次压缩都改前缀 → 一次 cache write，可接受；OpenAI/kkws 侧 prompt cache 前缀失效 → 需退化方案。
-- 退化方案：改用 `agent.inject({..., form:'snapshot'})` 追加到尾部（`dsh-time-context` 的做法：按 digest 抑制重复），保持“只增尾不改前缀”，与现有 `splitView`/`cachePayload` 的缓存哲学一致。
+**P0 已实测：是「追加」，不是「原位替换」。** `dsh-agent-loop/src/runtime-context.ts:164-180` 的 `RuntimeContextProjection.project()` 在 sections 与上次不同时返回一条**新的** user 消息，由 `agent.ts:473-482` 以 `{surfaceOp:'append'}` 落盘；旧快照留在历史里，靠新快照的「It replaces earlier versions of this context」措辞失效。对我们的 128 KB 视图不可接受：每变一次就多一份副本，且没有任何一处回收。
 
-验证方法：跑一次 `dsh --profile web`，在两次请求间人为改 view 文本，`--dump` 会话 JSONL 看 `user/message` 是 replace 还是 append。
+**落点改为自持一个 `user/message` 视图节点，用 surface 的原位替换写它**——这不是野路子，`dsh-compaction-basic/src/region.ts:505-509` 的 checkpoint 用的就是同一机制：
+
+```ts
+session.append('user/message', createUserMessage({ content: [{ type: 'text', text: view }], source: { kind: 'user' } }), {
+  surfaceOp: { op: 'replace', startSeq: seq, endSeq: seq },   // 单节点改文本
+  sourceEventSeqs: [seq],                                     // 被遮蔽的节点必须全部引用
+})
+```
+
+由此得到的三条规则（`src/dsh/view.ts`）：
+
+1. **节点 0 永远是系统提示**。`surface.ts:486-499` 的 `assertSystemHeadRewrite` 只保护节点 0，`SystemPromptProjection` 也靠「`systemNodes()[0]` 为空就 append」来落第一份提示。谁先占住节点 0，系统提示就永远排在它后面（实测踩过：视图抢到节点 0，`system/message` 落到索引 1）。所以 `agent/pre-step` 里先看 `surface.nodes[0]` 是不是 `system/message`，不是就什么也不写。
+2. **首次写入尽量折叠到系统提示正下方**。视图若第一次落在尾部、之后原地重写，它前面那些节点从此无法被任何一次折叠覆盖（替换只能从视图所在位置开始）。所以首次投影用 `replace [1 .. lastInputIndex-1]` 把历史折进视图，让视图落在索引 1；只有「无可折叠」（末尾那条用户消息就在索引 1）时才 append，代价是永久滞留一轮问答。
+3. **折叠边界 = 最后一条真用户消息**。`lastInput()` 跳过视图自身与 dsh 自己注入的 runtime/skills 提醒，于是「上一轮问答原文」原样留在视图之后，等于 pi 的 `previousExchange`；`keeperKB` 超限时退化为「只留最后两个节点」，`0` 表示只留本轮。
+
+**缓存效果**：视图内部「只尾增」，前缀稳定；dsh 侧没有 per-call 改 body 的缝（`onPayload` 无对应物），Anthropic 的 `cache_control` 由 pi-ai 按 profile 的 `cacheRetention` 自己打。冒烟里实测到 `cacheRead: 5824`，说明前缀复用确实发生。`cache.ts` 的 `MARKS`/`splitView` 因此只服务 pi 侧，dsh 侧不引。
 
 ### 5.2 压缩：为什么不用 dsh 的 compaction seam
 
@@ -306,11 +319,11 @@ ctx.on('llm-pi-ai/request-headers', (request, headers, next) => {
 | **0** ✅ | 立边界：`test/core-boundary.test.ts`（传递闭包 + `CORE`/`PI_COUPLED` 棘轮）；文档化 core/pi/dsh 三层 | 测试在现状下即绿；allowlist 只准缩不准长 |
 | **1** ✅ | 搬纯逻辑进 core：新增 `src/types.ts` 收 `ThinkingLevel`/`ModelChoice`/`FinishReason`；解开 profiles/prompts/title/cache/inbox/sessions/job 的传递污染 | core 13 个文件零污染（`PI_COUPLED` 22）；353 测 352 pass / 1 skip；`tsc` 零错 |
 | **2** ✅ | core 自持类型：`types.ts` 收 `Msg` / `Usage` / `Entry`；新增 `chat.ts` 的 `Chat` 端口（find / streamSimple / clamp / retryable）与 `pi-chat.ts` 适配；images 的缩放器改为参数注入；`pi-messages.ts` 是 core→pi 的唯一出口 | core 19 个文件零污染（`PI_COUPLED` 19）；353 测 352 pass / 1 skip；`tsc` 零错 |
-| **2b** | 余下三个文件仍需端口：`runs.ts`（`SessionManager` 三处）、`handoff.ts`（经 runs 污染）、`import/sources.ts`（`getAgentDir` / `parseSkillBlock`）；`tools.ts` 的表层是 pi 的工具上下文 | 每搬一个，`PI_COUPLED` 相应缩短 |
-| **3** | 抽 `src/pi/`：index.ts + agents.ts + 9 个 UI 文件迁入；`pi` manifest 指向新入口 | 全量测试 + 真实 pi 冒烟（`SMOKE-OK`） |
-| **4** | dsh 最小闭环：plugin.ts + compactor + zoom/date 工具 + systemPrompt.context 视图 + 禁内建压缩 | `dsh --profile web` 里跑通：视图出现、超预算触发压缩、zoom 拉回历史 |
-| **5** | dsh 完整面：ask/search、子代理 + 稳定槽位、亲和头、settings 卡片、locale en/zh、usage 视图 | 手动验收 + 网关并发绑定数实测（预期 ≈ 窗数 + maxAgents + 1） |
-| **6** | 分发：构建 `lib/`、`cordis.patch.yml`、`engines.dsh` 校验、README 双安装章节 | `dsh plugin --profile <name> add <本地路径>` → 重启 → 功能可用 |
+| **2b** | 余下三个文件仍需端口：`runs.ts`（`SessionManager` 三处）、`handoff.ts`（经 runs 污染）、`import/sources.ts`（`getAgentDir` / `parseSkillBlock`）；`tools.ts` 的表层是 pi 的工具上下文 | 未做，且对 dsh 侧不是阻塞项：这些文件只在 pi 的回放/交接/导入路径上 |
+| **3** | 抽 `src/pi/`：index.ts + agents.ts + 9 个 UI 文件迁入；`pi` manifest 指向新入口 | **跳过**：纯目录对称，代价是 300+ 相对 import 与 40+ 测试路径；边界已由 `core-boundary.test.ts` 钉死（§4.1） |
+| **4** ✅ | dsh 最小闭环：`src/dsh/{index,chat,messages,view}.ts` + zoom/date/search/ask 工具 + 视图节点 + 禁内建压缩 | `dsh headless` 真跑通：视图节点落在系统提示下、跨轮原地替换并折叠、`zoom` 拉回历史原文、`ask` 走 compactor 模型、`/infinite-chat` 命令可用；`cacheRead` 非零证明前缀复用 |
+| **5** ◐ | ask/search ✅、usage 账本 ✅（`/infinite-chat usage`）、配置表单 ✅（Config schema 直接投影到 dsh 设置页，含 en/zh 文案）；**未做**：子代理（dsh 自带 subagent，我们的 `agents.ts` 是 pi 会话 API 写的）、亲和头（`llm-pi-ai/request-headers` waterfall 已定位，但 pi-ai 的 `sessionId` 已承担亲和键）、web 端 locale 卡片与 usage 视图 | 按需再补；子代理是最大一块未移植能力 |
+| **6** ◐ | 分发：`npm run build` → `lib/index.js`、`cordis.patch.yml`、`engines.dsh`、`main` | 本机已用「profile 内 `node_modules/infinite-chat` 软链 + bundles 追加」验证；README 待补安装章节，`dsh plugin add /abs/path` 与 `pnpm` 下载 peer 的路径未逐一实测 |
 
 阶段 1–2 是 pi 侧纯重构（行为不变，测试兜底）；阶段 4 起才是 dsh 新增。任何阶段 pi 侧不得回归。
 
@@ -325,13 +338,20 @@ ctx.on('llm-pi-ai/request-headers', (request, headers, next) => {
 | dsh 消息模型与 core `Msg` 差异大 | 阶段 2 工作量放大 | 阶段 2 只做类型与映射，不改行为；映射层厚薄在真实代码里验证 |
 | rc 版本 API 漂移（0.2.2‑rc.5） | 上游变动 | `engines.dsh` 精确 range；CI 定期跑 `--dump-config` 冒烟 |
 
-## 11. 开放问题（实现前需实测）
+## 11. 开放问题
 
-1. `compaction-basic` 的条目 id 与 `command-compact` 的禁用写法——`dsh --profile web --dump-config` 核对。
-2. `PromptContext` 快照的落日志形态（replace vs append）与它的 source kind 是否需要 `MessageSourceMap` 声明。
-3. `ctx.sessionProjections` 是否允许插件改写**历史节点**的派生消息（若允许，是比 §5.1 更强的落点，但与“投影必须确定性重放”的约束冲突风险更高）。
-4. 第三方 client 插件能否为 `SessionProjectionMap` 合并新 key（影响 usage 视图的数据来源写法）。
-5. settings.yaml 与 profile patch 对同一 `llm-pi-ai` 段的合并优先级（写用户文档前需确认）。
+已答：
+
+1. ~~`compaction-basic` 的 id 与 `command-compact` 的禁用写法~~ → §4.3，`--dump-config` 实测确认。
+2. ~~`PromptContext` 快照是 replace 还是 append~~ → **append**（§5.1），于是改用自持节点 + surface 原位替换。
+3. ~~`ctx.sessionProjections` 能否改写历史节点的派生消息~~ → 不需要了：surface 替换已经够用，且比投影更「合法」（compaction 自己就这么干）。
+
+仍未决：
+
+4. **多进程写同一 workspace**：dsh 的 web 是一个进程多会话，进程内共享一个 `Memory` 实例，天然串行；但「web 与 headless 同时跑同一目录」会让两个进程各自按 `root.length` 推 `i`，产生重复序号，下次加载时 `Memory` 会以「noncontiguous log」拒绝改动。pi 侧靠 profile 锁挡住这种事，dsh 侧没有等价物。要么加目录锁，要么把 workspace 键掺进 session id（牺牲跨会话共享）。
+5. **子代理**：dsh 的 `ctx.subagents.startActivation({childId})` 能平移稳定槽位，但我们的 `agents.ts` 整块是 pi 的 `createAgentSession`/`SessionManager` 写的；要么重写成 cordis 会话，要么直接放弃（dsh 自带的 subagent 工具可用）。
+6. **亲和头**：`llm-pi-ai/request-headers` waterfall 的签名已确认（`(request, headers, next)`，必须调 `next()`），但 pi-ai 已经把 `sessionId` 当作缓存/路由亲和键传给网关，额外 4 个头是否还有收益需要对着 kkws 实测。
+7. **client 半**（web 设置卡片、usage 视图）：`settings.section` slot 与 `dsh.client` 构建格式未验证，目前靠 Config schema 自动投影表单，功能性够用但样式朴素。
 
 ## 12. 证据索引
 

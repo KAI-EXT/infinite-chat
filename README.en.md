@@ -2,10 +2,10 @@
 
 [简体中文](README.md) | English
 
-A Pi extension that gives you one endless chat per profile, remembered through a summary tree instead of compaction — rebuilt from [pi-optchat](https://github.com/jonaslsaa/pi-optchat) with per-directory profiles, session binding, and first-class ohos support.
+A Pi extension — and a DeepSeek Harness plugin — that gives you one endless chat per directory, remembered through a summary tree instead of compaction — rebuilt from [pi-optchat](https://github.com/jonaslsaa/pi-optchat) with per-directory profiles, session binding, and first-class ohos support.
 
 > Internal design of organizing, compaction, and main-session control: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
-> Dual-harness plan (one repo, both Pi and DeepSeek Harness): [docs/PORTING-TO-DSH.md](docs/PORTING-TO-DSH.md).
+> Dual-harness support (one repo, both Pi and DeepSeek Harness): [docs/PORTING-TO-DSH.md](docs/PORTING-TO-DSH.md).
 
 ## What it changes from pi-optchat
 
@@ -43,6 +43,30 @@ Creating a profile runs a short wizard: it shows the **subagent model** and the 
 Nothing is copied automatically. Old profiles stay in `~/.optchat` until you convert them: the profile picker (`/infinite-chat profile`) shows a `── Old profiles from ~/.optchat (select to convert)…` section listing what has not been converted yet. Picking one copies it into `~/.infinite-chat` (the original is kept untouched; stale lock sockets and lock files are not copied) and opens it right away. There is also a one-shot "Convert all" entry in the same menu.
 
 Resuming a session that pi-optchat bound still works without any picking: the bound profile is converted on demand on resume. Converted profiles have no recorded directory, so they appear in every directory's picker until you open one — opening it claims it for that directory. Set `INFINITE_CHAT_NO_LEGACY=1` to hide the old profiles entirely.
+
+## In the DeepSeek Harness (dsh)
+
+The same repository is also a plugin for dsh `0.2.2-rc.5`. The memory engine, the prompts and the summary rules are one copy of the source; only three things differ on the dsh side — the model call (`src/dsh/chat.ts`), the message shapes (`src/dsh/messages.ts`), and where the model's history comes from (`src/dsh/view.ts`).
+
+```sh
+npm install && npm run build                    # dependencies, then lib/index.js
+dsh plugin --profile <name> add /abs/path/to/infinite-chat
+```
+
+`dsh plugin add` only links the package; it does not install the host-side dependencies the plugin shares through peer resolution. A fresh clone therefore needs `npm install` first, or the loader fails with `Cannot find package '@deepseek-ai/dsh-llm'`.
+
+The bundle's `cordis.patch.yml` then inserts the plugin, turns off dsh's own automatic compaction (`compaction-basic.auto: false`) and disables `/compact`: InfiniteChat is the compressor here, and two summarizers would rewrite the same history against each other.
+
+What you get is the same recipe as on Pi:
+
+- The model sees the **memory view** (one line per message inside `<chat>`) and the oldest lines merge when it outgrows its budget. When the view changes, the same surface node is **rewritten in place** instead of another copy being appended.
+- Under the view the **previous exchange** stays verbatim (`keeperKB`, 32 KB by default); everything older lives in the view and comes back on demand through `zoom`, `date`, `search` and `ask`.
+- Summaries and `ask` run on the compactor model, or on the session's own model when `compactor` is left empty.
+- Memory lives in `$DSH_HOME/infinite-chat/workspaces/<dir>-<hash>/` and is shared per working directory, so sessions in one project share one history.
+- `/infinite-chat` takes `stats` (default), `find <text>`, `zoom <id> [n]`, `usage` and `settings`.
+- The settings (`lang`, `viewKB`, `keeperKB`, `summaries`, `compactor.*`) are projected onto dsh's own Settings page straight from the schema.
+
+**Not ported**: profiles (directory scoping, locks, rename, old-profile conversion), the connected-window bridge, importing Pi sessions, and subagents (`agents.ts` is written against Pi's session API; dsh ships its own subagent tool). Let one dsh process write a working directory at a time: two processes on the same directory would produce duplicate sequence numbers in the memory log.
 
 ## Directory scoping
 
