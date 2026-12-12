@@ -1,7 +1,8 @@
 import type { ModelRegistry } from '@earendil-works/pi-coding-agent';
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import type { AssistantMessage } from '@earendil-works/pi-ai';
-import { reasoningFor, retryTransient, type ModelChoice } from './compactor.ts';
+import { reasoningFor, retryTransient } from './compactor.ts';
+import type { ModelChoice } from './types.ts';
 import { HANDOFF } from './prompts.ts';
 import { undelivered, type RunInfo } from './runs.ts';
 import { textContent } from './transcript.ts';

@@ -5,7 +5,7 @@ import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import type { AssistantMessage } from '@earendil-works/pi-ai';
 import type { ModelRegistry } from '@earendil-works/pi-coding-agent';
 import { answer } from './ask.ts';
-import type { ModelChoice } from './compactor.ts';
+import type { ModelChoice } from './types.ts';
 import { flat, PAGE, start, type Memory } from './memory.ts';
 import { loadImages } from './images.ts';
 import { runTranscript } from './transcript.ts';

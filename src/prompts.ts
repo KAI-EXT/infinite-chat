@@ -1,6 +1,6 @@
-import type { ModelChoice } from './compactor.ts';
+import type { ModelChoice } from './types.ts';
 import { NODE, start, type Part } from './memory.ts';
-import type { FinishReason } from './runs.ts';
+import type { FinishReason } from './types.ts';
 
 // Prompts from Victor Taelin's InfiniteChat recipe, lightly adapted; docs/recipe-differences.md lists the changes.
 export const COMPACT = `You are InfiniteChat, an AI agent that works for one user in a single chat that never ends.

@@ -8,7 +8,8 @@ import { parseArgs, parseSkillBlock, type ExtensionAPI, type ExtensionContext, t
 import { Type } from 'typebox';
 import { Memory } from './memory.ts';
 import { atomicWrite, storeFor } from './store.ts';
-import { createCompressor, type ModelChoice } from './compactor.ts';
+import { createCompressor } from './compactor.ts';
+import type { ModelChoice } from './types.ts';
 import { createProfile, creationSeed, dataHome, globalConfigExists, globalConfigPath, groupProfiles, holdProfile, importLegacyProfile, instructions, isWindows, lastProfile, listLegacyProfiles, listProfiles, listProfilesMeta, loadConfig, loadGlobalConfig, profileOwner, profilePath, rememberProfile, renameProfile, renamedProfile, saveConfig, seedGlobalConfig, ProfileBusyError, type ProfileConfig } from './profiles.ts';
 import { allowSearch, CONTINUITY, IMPORT_GUIDANCE, MASTER, modelsHint, SEARCH_DOC, TURN_REFRESHED, VIEW_DOC } from './prompts.ts';
 import { cachePayload, record } from './cache.ts';

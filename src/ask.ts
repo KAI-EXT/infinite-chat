@@ -1,6 +1,7 @@
 import type { AssistantMessage, Message } from '@earendil-works/pi-ai';
 import type { ModelRegistry } from '@earendil-works/pi-coding-agent';
-import { reasoningFor, retryTransient, type ModelChoice } from './compactor.ts';
+import { reasoningFor, retryTransient } from './compactor.ts';
+import type { ModelChoice } from './types.ts';
 import { ASK } from './prompts.ts';
 
 /** One archive question: the profile's compactor model (cheap, already configured) reads the whole range

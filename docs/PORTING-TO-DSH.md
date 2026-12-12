@@ -55,16 +55,18 @@
 
 ### 4.1 布局（推荐）
 
-不改 pi 侧入口路径，用**目录边界 + 自动守卫**而不是 pnpm workspace 拆包——理由：本仓库只有 ~33 个源文件、40 个测试，拆多包会带来构建/发布/peer 解析三处新摩擦，收益不足以抵消。
+不改 pi 侧入口路径，用**目录边界 + 自动守卫**而不是 pnpm workspace 拆包——理由：本仓库只有 ~35 个源文件、42 个测试文件，拆多包会带来构建/发布/peer 解析三处新摩擦，收益不足以抵消。
 
 ```
 infinite-chat/
   package.json          # 双 manifest（见 4.2）
   cordis.patch.yml      # dsh bundle 的挂载层
   src/                  # ← core：零 pi / 零 dsh 依赖
-    memory.ts store.ts prompts.ts cache.ts settings.ts i18n.ts usage.ts
-    inbox.ts checkpoint.ts browser.ts handoff.ts transcript.ts tools.ts compactor.ts
-    ask.ts runs.ts images.ts import/{job,sources}.ts
+    types.ts            # 共享词表：ThinkingLevel / ModelChoice / FinishReason（阶段 1 已落）
+    memory.ts store.ts cache.ts prompts.ts settings.ts i18n.ts profiles.ts
+    inbox.ts checkpoint.ts browser.ts sessions.ts title.ts usage.ts
+    handoff.ts transcript.ts tools.ts compactor.ts ask.ts runs.ts images.ts
+    import/{job,sources}.ts
   src/pi/               # ← pi 适配层（现 index.ts/agents.ts/UI 迁入）
     index.ts agents.ts window-bridge.ts sessions.ts menu.ts settings-page.ts
     inspector.ts agent-view.ts connected-window.ts navigation.ts report-message.ts
@@ -78,6 +80,8 @@ infinite-chat/
 **边界靠测试钉死**（第 0 阶段就落）：`test/core-boundary.test.ts` 扫描 `src/*.ts`（不含子目录），断言 0 处 `from '@earendil-works/`、0 处 `from '@deepseek-ai/`。这条测试比目录约定更可靠——迁移过程中任何一次误 import 立刻红。
 
 **迁移顺序注意**：`src/transcript.ts` / `usage.ts` / `tools.ts` / `runs.ts` / `images.ts` 目前是“纯逻辑 + pi 类型”的混合体，搬进 core 之前必须先做第 2 阶段（core 自持类型），否则核心包会通过 type import 反向依赖 pi。
+
+**阶段 1 的实测经验**：类型也会污染。`profiles.ts` / `prompts.ts` / `title.ts` / `cache.ts` / `inbox.ts` / `sessions.ts` 本身零 pi import，却各自因为 `import type { ModelChoice } from './compactor.ts'` 或 `{ FinishReason } from './runs.ts'` 而继承整条 pi 依赖链。把这些**共享词表**上提到 `src/types.ts`，一次就解开 7 个文件；剩下的耦合点几乎都是类型而不是逻辑。所以阶段 2 的重点应放在“把类型搬出 pi”而非“把逻辑搬出 pi”。
 
 ### 4.2 双 manifest
 
@@ -291,8 +295,8 @@ ctx.on('llm-pi-ai/request-headers', (request, headers, next) => {
 
 | 阶段 | 内容 | 验收 |
 |---|---|---|
-| **0** | 立边界：`test/core-boundary.test.ts`；文档化 core/pi/dsh 三层 | 测试在现状下即绿（当前 `src/*.ts` 顶层已无 pi import 的文件占多数；已知违规文件列入 allowlist，逐阶段清零） |
-| **1** | 搬纯逻辑进 core：memory / store / cache / prompts / i18n / settings / inbox / checkpoint / browser / usage | core 单测随迁全绿；pi 侧全量 343 测不回归 |
+| **0** ✅ | 立边界：`test/core-boundary.test.ts`（传递闭包 + `CORE`/`PI_COUPLED` 棘轮）；文档化 core/pi/dsh 三层 | 测试在现状下即绿；allowlist 只准缩不准长 |
+| **1** ✅ | 搬纯逻辑进 core：新增 `src/types.ts` 收 `ThinkingLevel`/`ModelChoice`/`FinishReason`；解开 profiles/prompts/title/cache/inbox/sessions/job 的传递污染 | core 13 个文件零污染（`PI_COUPLED` 22）；353 测 352 pass / 1 skip；`tsc` 零错 |
 | **2** | core 自持类型：`Msg` / `Usage` / `ThinkingLevel`；改造 transcript / tools / runs / images / ask / handoff / compactor 的 `ChatRegistry` 注入 | pi 侧全绿（此阶段风险最高，先做类型不改行为） |
 | **3** | 抽 `src/pi/`：index.ts + agents.ts + 9 个 UI 文件迁入；`pi` manifest 指向新入口 | 全量测试 + 真实 pi 冒烟（`SMOKE-OK`） |
 | **4** | dsh 最小闭环：plugin.ts + compactor + zoom/date 工具 + systemPrompt.context 视图 + 禁内建压缩 | `dsh --profile web` 里跑通：视图出现、超预算触发压缩、zoom 拉回历史 |

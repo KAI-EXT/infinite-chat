@@ -1,5 +1,5 @@
 /** Terminal tab titles: `● π personal · sub glm-x · cmp glm-y · 2 agents` in the main window, `● ↳ personal` in a connected window. */
-import type { ModelChoice } from './compactor.ts';
+import type { ModelChoice } from './types.ts';
 import { bi, t, type Lang } from './i18n.ts';
 export type StatusState = 'waiting' | 'working';
 export type WindowState = StatusState | 'done' | 'disconnected';
