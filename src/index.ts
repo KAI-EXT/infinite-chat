@@ -5,6 +5,7 @@ import { hostname } from 'node:os';
 import { getSupportedThinkingLevels } from '@earendil-works/pi-ai';
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import { parseArgs, parseSkillBlock, resizeImage, type ExtensionAPI, type ExtensionContext, type ExtensionCommandContext } from '@earendil-works/pi-coding-agent';
+import { Container, Text, visibleWidth } from '@earendil-works/pi-tui';
 import { Type } from 'typebox';
 import { Memory } from './memory.ts';
 import { atomicWrite, storeFor } from './store.ts';
@@ -41,7 +42,7 @@ import { mainTitle, TabTitle } from './title.ts';
 import { showModelPicker, showSettings } from './settings-page.ts';
 import { showMenu } from './menu.ts';
 import { bi, t } from './i18n.ts';
-import { IDLE, Meter, STREAMING, Tally, renderActivity, type Ticket } from './activity.ts';
+import { activitySegments, IDLE, layoutActivity, Meter, STREAMING, Tally, type Ticket } from './activity.ts';
 
 const binding = 'infinite-chat.profile';
 /** Sessions bound by pi-optchat keep resuming: the old key is read, only the new one is written. */
@@ -177,8 +178,28 @@ export default function infiniteChat(pi: ExtensionAPI) {
   const required = () => { if (!active) throw new Error('Choose an InfiniteChat profile first: /infinite-chat profile'); return active; };
   /** Full model identity for the footer: provider/model(thinking). */
   const modelTag = ({ provider, model, thinking }: ModelChoice) => `${provider}/${model}(${thinking})`;
-  /** What is at work now, for the status line: each try, tool and wait with its age, and a rate while text streams.
-   * Re-rendered by a ticker while anything is at work, since a stuck call produces no event to render on. */
+  const ACTIVITY = 'infinite-chat-activity', PLAY = '▶ ', UNDER = '  '; // the marker, and what a continued line starts with
+  let shown: string | undefined; // the segments last given to the widget, so that a quiet line is not set again
+  /** What is at work, as the widget under the editor: Pi draws an extension status on the footer's one line, cut at
+   * the terminal's width, and this did not fit; nor does its widget wrap between callers, only at any space, which
+   * would set a caller's rate on a line of its own. So the lines break between callers, and only there. */
+  const activityView = (segments: string[]) => () => {
+    let width = 0, lines: string[] = [];
+    return {
+      invalidate() { width = 0; },
+      render: (w: number) => {
+        if (w !== width) {
+          width = w;
+          const box = new Container();
+          for (const line of layoutActivity(segments, w - 2, PLAY, UNDER, visibleWidth)) box.addChild(new Text(line, 1, 0)); // Pi's own padding for widget lines
+          lines = box.render(w);
+        }
+        return lines;
+      },
+    };
+  };
+  /** What is at work now: each try, tool and wait with its age, and a rate while text streams. Re-rendered by a
+   * ticker while anything is at work, since a stuck call produces no event to render on. */
   const status = (ctx: ExtensionContext) => {
     const a = active;
     if (!a) { ctx.ui.setStatus('infinite-chat', 'InfiniteChat: choose profile'); return; }
@@ -187,8 +208,10 @@ export default function infiniteChat(pi: ExtensionAPI) {
     let note = '';
     try { note = importing ? t(lang, bi(' · importing', ' · 导入中')) : pendingImport(a.dir) ? t(lang, bi(' · import paused: /infinite-chat import', ' · 导入已暂停：/infinite-chat import')) : ''; }
     catch { note = t(lang, bi(' · import journal invalid', ' · 导入日志无效')); }
-    const activity = renderActivity(a.meter, Date.now(), lang);
-    ctx.ui.setStatus('infinite-chat', `InfiniteChat: ${a.name} · sub ${modelTag(a.config.subagent)} · cmp ${modelTag(a.config.compactor)} · ${t(lang, bi('{0} messages · {1} pending · {2} agents', '{0} 条消息 · {1} 条待处理 · {2} 个代理'), a.memory.root.length, a.memory.pending, a.children.ids.length)}${note}${activity ? ` · ▶ ${activity}` : ''}`);
+    ctx.ui.setStatus('infinite-chat', `InfiniteChat: ${a.name} · sub ${modelTag(a.config.subagent)} · cmp ${modelTag(a.config.compactor)} · ${t(lang, bi('{0} messages · {1} pending · {2} agents', '{0} 条消息 · {1} 条待处理 · {2} 个代理'), a.memory.root.length, a.memory.pending, a.children.ids.length)}${note}`);
+    const segments = activitySegments(a.meter, Date.now(), lang);
+    const key = segments.join('\n');
+    if (key !== shown) { shown = key; ctx.ui.setWidget(ACTIVITY, segments.length ? activityView(segments) : undefined, { placement: 'belowEditor' }); }
   };
   // `steered` describes this process's Pi queue, so it is not journaled.
   const saveReports = () => { if (active) atomicWrite(join(active.dir, 'pending-reports.json'), JSON.stringify(reports, (key, value: unknown) => key === 'steered' ? undefined : value)); };
@@ -225,7 +248,9 @@ export default function infiniteChat(pi: ExtensionAPI) {
     saveReports();
   };
   const stop = async () => {
-    clearInterval(ticker); ticker = undefined; waiting = undefined; ui = undefined; unwatch?.(); unwatch = undefined;
+    clearInterval(ticker); ticker = undefined; waiting = undefined;
+    if (ui && shown !== undefined) { ui.setWidget(ACTIVITY, undefined); shown = undefined; }
+    ui = undefined; unwatch?.(); unwatch = undefined;
     main?.end(); main = undefined; mainProgress = undefined;
     remote?.close(); remote = undefined; joined?.close(); joined = undefined;
     inspectorController?.abort(); unmountNavigation?.(); unmountNavigation = undefined;
@@ -654,10 +679,8 @@ export default function infiniteChat(pi: ExtensionAPI) {
         let shown: string | undefined;
         const show = () => {
           const error = a.memory.lastError;
-          const activity = renderActivity(a.meter, Date.now(), a.config.lang, 'main');
           const text = t(a.config.lang, bi('Waiting for InfiniteChat summaries…', '正在等待 InfiniteChat 摘要…'))
-            + (error ? t(a.config.lang, bi(' failing: {0}{1}', '，失败：{0}{1}'), oneLine(error), error.includes('/infinite-chat') ? '' : t(a.config.lang, bi(' (see /infinite-chat model)', '（见 /infinite-chat model）'))) : '')
-            + (activity ? ` · ${activity}` : '');
+            + (error ? t(a.config.lang, bi(' failing: {0}{1}', '，失败：{0}{1}'), oneLine(error), error.includes('/infinite-chat') ? '' : t(a.config.lang, bi(' (see /infinite-chat model)', '（见 /infinite-chat model）'))) : '');
           if (text !== shown) ctx.ui.setWorkingMessage(shown = text);
         };
         show();

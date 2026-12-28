@@ -1,9 +1,9 @@
 import { bi, t, type Lang } from './i18n.ts';
 import type { Block } from './types.ts';
 
-/** What one thing at work is doing now. The status line shows it, so a turn that seems stuck says where it waits:
+/** What one thing at work is doing now. The activity line shows it, so a turn that seems stuck says where it waits:
  * a model streaming, a tool running, a 429 backoff, a compressor waiting for its cache, or the main agent waiting
- * for its summaries. Core only records; the status line (src/index.ts) renders. */
+ * for its summaries. Core only records; the activity line (src/index.ts) renders. */
 export type Phase =
   /** A model request in flight; `n` of `of` at `thinking` says which try of a compressor's it is. */
   | { kind: 'streaming'; n?: number; of?: number; thinking?: string }
@@ -117,7 +117,7 @@ export class Tally {
   reset() { this.seen.length = 0; }
 }
 
-/** The things at work now, for the status line. */
+/** The things at work now, for the activity line. */
 export class Meter {
   private readonly tickets = new Set<Ticket>();
   private readonly listeners = new Set<() => void>();
@@ -173,15 +173,28 @@ function line(ticket: Ticket, now: number, lang: Lang, count: number): string {
   return parts.join(' · ');
 }
 
-/** The status line's activity segment: the main agent first, then its subagents, then the background callers, each
+/** The things at work, one segment each: the main agent first, then its subagents, then the background callers, each
  * with what it is doing and for how long; several of one kind show as `cmp×3` with the oldest's phase. Empty when
- * nothing is at work. `without` leaves out the things named `who`, as the working message does for the main agent,
- * whose wait it already describes. */
-export function renderActivity(meter: Meter, now = Date.now(), lang: Lang = 'en', without?: string): string {
+ * nothing is at work. */
+export function activitySegments(meter: Meter, now = Date.now(), lang: Lang = 'en'): string[] {
   const rank = (who: string) => ORDER.indexOf(group(who));
-  const tickets = meter.live.filter(ticket => !ticket.ended && ticket.who !== without)
-    .sort((a, b) => rank(a.who) - rank(b.who) || a.since - b.since);
+  const tickets = meter.live.filter(ticket => !ticket.ended).sort((a, b) => rank(a.who) - rank(b.who) || a.since - b.since);
   const groups = new Map<string, Ticket[]>();
   for (const ticket of tickets) groups.set(ticket.who, [...groups.get(ticket.who) ?? [], ticket]);
-  return [...groups].map(([, all]) => line(all[0]!, now, lang, all.length)).join(' | ');
+  return [...groups].map(([, all]) => line(all[0]!, now, lang, all.length));
+}
+
+/** The segments over as few lines as fit `width` cells, breaking only between them: a break inside one would leave its
+ * rate or age on a line of its own. The first line starts with `head`, the others with `indent`; a segment too long
+ * for a line of its own stays whole for the terminal to wrap. `measure` gives a text's width in cells. */
+export function layoutActivity(segments: readonly string[], width: number, head = '', indent = '', measure: (text: string) => number = text => text.length): string[] {
+  const lines: string[] = [];
+  let current = head, bare = true;
+  for (const segment of segments) {
+    if (!bare && measure(`${current} | ${segment}`) > width) { lines.push(current); current = indent; bare = true; }
+    current += `${bare ? '' : ' | '}${segment}`;
+    bare = false;
+  }
+  if (!bare) lines.push(current);
+  return lines;
 }

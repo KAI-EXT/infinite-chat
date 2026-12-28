@@ -145,7 +145,7 @@ message_end：消息实时分类落 log（user/talk/tool/echo/work）
 - **单轮过长保护**（mid-turn refresh）：本轮发送量超过 `refreshAt × 窗口 × 4` 字符时，把本轮前段步骤移入视图（成为视图最后几行），只保留 task + 最后一次工具调用原文，并给 task 追加说明；
 - 子代理报告：steer 进正在跑的 turn（工具调用间隙送达）或开新 turn；receipt 去重；断线未送达的存 `pending-reports.json` 重启补投；
 - **等待上限**（`waitSeconds`，默认 60）：轮前/轮中等摘要 `settle(signal, 'turn', 预算ms)`，超时返回 false 照常往下走——未建节点在视图里是 `(not summarized yet: zoom it)`，pump 继续后台建；`stalled`（全部失败）语义不变，预算 0 = 一直等；
-- **状态条活动段**（`src/activity.ts`，零 harness 依赖）：`Meter.start(who)` 发 `Ticket`，生产者只记阶段——compactor/ask/handoff 每次调用一张票（`restart(streaming, n/of/thinking)`、`retryTransient` 的 backoff、`warming`），主会话与子代理每个 agent loop 一张票（`message_start/update/end`、`tool_execution_start/end`，`Tally` 读 `message_update` 的增量），index.ts 在 settle 等待时标 `waiting`；`renderActivity` 按 main → sub → cmp/ask/handoff 排序、同类合并 `cmp×N`，渲染年龄、`思考/正文` 字符数、2 秒窗口估算 tok/s（CJK 1 字 1 token，其余 /4）、`尚无输出`（请求发出 ≥5s 无首字节）与 `Ns无输出`（流停 ≥5s）；有票时 1s ticker 重绘，票的开始/结束各触发一次重绘（否则最后一张票的画面会留在 footer 上）。
+- **活动行**（`src/activity.ts`，零 harness 依赖；`src/index.ts` 渲染成编辑器下方的 `belowEditor` widget——pi footer 把所有扩展 status 拼成一行并按宽度截断，放不下）：`Meter.start(who)` 发 `Ticket`，生产者只记阶段——compactor/ask/handoff 每次调用一张票（`restart(streaming, n/of/thinking)`、`retryTransient` 的 backoff、`warming`），主会话与子代理每个 agent loop 一张票（`message_start/update/end`、`tool_execution_start/end`，`Tally` 读 `message_update` 的增量），index.ts 在 settle 等待时标 `waiting`；`activitySegments` 按 main → sub → cmp/ask/handoff 排序、同类合并 `cmp×N`，每段渲染年龄、`思考/正文` 字符数、2 秒窗口估算 tok/s（CJK 1 字 1 token，其余 /4）、`尚无输出`（请求发出 ≥5s 无首字节）与 `Ns无输出`（流停 ≥5s）；有票时 1s ticker 重绘，票的开始/结束各触发一次重绘（否则最后一张票的画面会留在屏上）。widget 的 `render(width)` 用 `layoutActivity(segments, width−2, '▶ ', '  ')` 按终端宽度折行——只在调用者之间断开（pi 自己的 widget 换行在任意空格处断，会把 tok/s 甩到下一行），每行包 pi 同款 `Text(line, 1, 0)`；内容没变就不重设 widget，stop() 撤下。
 
 ### 4.3 子代理（spawn / tell）
 
@@ -194,7 +194,7 @@ message_end：消息实时分类落 log（user/talk/tool/echo/work）
 | `src/memory.ts` | 权威 log、二叉树、双锯齿视图、后台 pump、settle、分页底层 |
 | `src/agent-view.ts` | 视图渲染与行操作 |
 | `src/compactor.ts` | 压缩调用、retryTransient（429 感知）、primeFirst、createCompressor |
-| `src/activity.ts` | 状态条活动段：Meter/Ticket（阶段、估算 tok/s、静默/尚无输出）、Tally（读 message_update 增量）、renderActivity |
+| `src/activity.ts` | 活动行：Meter/Ticket（阶段、估算 tok/s、静默/尚无输出）、Tally（读 message_update 增量）、activitySegments（分段）+ layoutActivity（按宽度在调用者之间折行） |
 | `src/prompts.ts` | 全部提示词模板（MASTER / VIEW_DOC / COMPACT / SUBAGENT / ASK / handoff…） |
 | `src/transcript.ts` | 主 transcript 解析、receipt、buildContext、mid-turn refresh |
 | `src/tools.ts` | zoom / date / search / ask 工具面、过期文件注解 |

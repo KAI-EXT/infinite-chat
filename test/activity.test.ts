@@ -3,10 +3,13 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { estimate, elapsed, Meter, STALE, STREAMING, Tally, renderActivity, tap } from '../src/activity.ts';
+import { activitySegments, estimate, elapsed, layoutActivity, Meter, STALE, STREAMING, Tally, tap } from '../src/activity.ts';
+import type { Lang } from '../src/i18n.ts';
 import type { Chat, ChatModel, ChatStream } from '../src/chat.ts';
 import type { AssistantMsg } from '../src/types.ts';
 import { answer } from '../src/ask.ts';
+/** The segments as the one line they make when they fit. */
+const line = (meter: Meter, now = Date.now(), lang: Lang = 'en') => activitySegments(meter, now, lang).join(' | ');
 import { createCompressor, retryTransient } from '../src/compactor.ts';
 import { Memory } from '../src/memory.ts';
 import { emptyUsage } from '../src/usage.ts';
@@ -81,23 +84,23 @@ test('the status segment names what each thing at work does, oldest first within
   cmp.restart({ kind: 'streaming', n: 3, of: 5, thinking: 'xhigh' }, at + 10);
   tap(cmp, { type: 'thinking_delta', delta: 'x'.repeat(12_300) }, now - 30_000);
   tap(cmp, { type: 'text_delta', delta: 'y'.repeat(4000) }, now - 30_000);
-  assert.equal(renderActivity(meter, now), 'main · waiting summaries 1m40s · 2 building | cmp×2 · try 3/5 · xhigh · 1m40s · think 12k text 4k · silent 30s',
+  assert.equal(line(meter, now), 'main · waiting summaries 1m40s · 2 building | cmp×2 · try 3/5 · xhigh · 1m40s · think 12k text 4k · silent 30s',
     'a stalled stream says how long it has been silent');
-  assert.match(renderActivity(meter, now - 29_000), /tok\/s$/, 'a stream still moving gives its rate instead');
+  assert.match(line(meter, now - 29_000), /tok\/s$/, 'a stream still moving gives its rate instead');
   const sub = meter.start('sub r3', undefined, now - 5000);
   sub.at({ kind: 'tool', name: 'bash' }, now - 4000);
-  assert.equal(renderActivity(meter, now), 'main · waiting summaries 1m40s · 2 building | sub r3 · bash 4s | cmp×2 · try 3/5 · xhigh · 1m40s · think 12k text 4k · silent 30s');
+  assert.equal(line(meter, now), 'main · waiting summaries 1m40s · 2 building | sub r3 · bash 4s | cmp×2 · try 3/5 · xhigh · 1m40s · think 12k text 4k · silent 30s');
   cmp2.at({ kind: 'backoff', ms: 15_000, rate: true }, now - 5000);
   main.at({ kind: 'streaming' }, now - 1000);
-  assert.equal(renderActivity(meter, now), 'main · 1m40s · no output yet 1m40s | sub r3 · bash 4s | cmp×2 · try 3/5 · xhigh · 1m40s · think 12k text 4k · silent 30s', 'the oldest of a kind speaks for it');
+  assert.equal(line(meter, now), 'main · 1m40s · no output yet 1m40s | sub r3 · bash 4s | cmp×2 · try 3/5 · xhigh · 1m40s · think 12k text 4k · silent 30s', 'the oldest of a kind speaks for it');
   cmp.end();
-  assert.equal(renderActivity(meter, now), 'main · 1m40s · no output yet 1m40s | sub r3 · bash 4s | cmp · 429 backoff 10s');
-  assert.equal(renderActivity(meter, now, 'zh'), 'main · 1分40秒 · 尚无输出 1分40秒 | sub r3 · bash 4秒 | cmp · 429 退避 10秒');
+  assert.equal(line(meter, now), 'main · 1m40s · no output yet 1m40s | sub r3 · bash 4s | cmp · 429 backoff 10s');
+  assert.equal(line(meter, now, 'zh'), 'main · 1分40秒 · 尚无输出 1分40秒 | sub r3 · bash 4秒 | cmp · 429 退避 10秒');
   sub.at({ kind: 'idle' }, now - 200);
-  assert.equal(renderActivity(meter, now), 'main · 1m40s · no output yet 1m40s | sub r3 · … 0s | cmp · 429 backoff 10s');
-  assert.equal(renderActivity(meter, now).includes('silent'), false, 'an idle phase shows no streaming figures');
+  assert.equal(line(meter, now), 'main · 1m40s · no output yet 1m40s | sub r3 · … 0s | cmp · 429 backoff 10s');
+  assert.equal(line(meter, now).includes('silent'), false, 'an idle phase shows no streaming figures');
   for (const ticket of meter.live) ticket.end();
-  assert.equal(renderActivity(meter, now), '');
+  assert.equal(line(meter, now), '');
   assert.equal(STALE, 5000);
 });
 
@@ -105,10 +108,20 @@ test('a request with nothing back yet says so once it has stayed silent', () => 
   const meter = new Meter(), now = 20_000_000;
   const ask = meter.start('ask', undefined, now - 3000);
   ask.restart(STREAMING, now - 3000);
-  assert.equal(renderActivity(meter, now), 'ask · 3s', 'a young request is just shown');
-  assert.equal(renderActivity(meter, now + 3000), 'ask · 6s · no output yet 6s');
+  assert.equal(line(meter, now), 'ask · 3s', 'a young request is just shown');
+  assert.equal(line(meter, now + 3000), 'ask · 6s · no output yet 6s');
   tap(ask, { type: 'text_delta', delta: 'P' }, now + 3000);
-  assert.equal(renderActivity(meter, now + 3000), 'ask · 6s · think 0 text 1', 'a rate under 1 tok/s is no rate');
+  assert.equal(line(meter, now + 3000), 'ask · 6s · think 0 text 1', 'a rate under 1 tok/s is no rate');
+});
+
+test('the things at work break onto another line only between them', () => {
+  const segments = ['main · waiting summaries 1m40s · 2 building', 'cmp×2 · try 3/5 · xhigh · 1m40s', 'sub r3 · bash 4s'];
+  const first = '▶ main · waiting summaries 1m40s · 2 building', rest = 'cmp×2 · try 3/5 · xhigh · 1m40s';
+  assert.deepEqual(layoutActivity(segments, 200, '▶ ', '  '), [`${first} | ${rest} | sub r3 · bash 4s`], 'what fits stays on one line');
+  assert.deepEqual(layoutActivity(segments, 70, '▶ ', '  '), [first, `  ${rest} | sub r3 · bash 4s`], 'a caller with no room left starts the next line, under the first');
+  assert.deepEqual(layoutActivity(segments, 40, '▶ ', '  '), [first, `  ${rest}`, '  sub r3 · bash 4s'], 'one too long for a line of its own is left whole for the terminal to wrap');
+  assert.deepEqual(layoutActivity([], 80, '▶ ', '  '), [], 'nothing at work is no line');
+  assert.deepEqual(layoutActivity(['ab', 'cde'], 16, '▶ ', '  ', text => text.length * 2), ['▶ ab', '  cde'], 'the width is what the caller measures');
 });
 
 test('a partial message is read by what each block gained', () => {
@@ -174,7 +187,7 @@ test('the compressor\'s ticket shows the try, its effort and its output, and end
   await new Promise(resolve => setTimeout(resolve, 10));
   assert.deepEqual(ticket.phase, { kind: 'streaming', n: 2, of: 5, thinking: 'high' }, 'a cut-off reply steps the effort down');
   assert.equal(ticket.reasoning, 0, 'and the counts start over');
-  assert.match(renderActivity(meter, Date.now()), /^cmp · try 2\/5 · high · \d+s/);
+  assert.match(line(meter, Date.now()), /^cmp · try 2\/5 · high · \d+s/);
   gate('2:events').open(); gate('2:result').open();
   assert.equal(await done, 'summary line');
   assert.deepEqual(meter.live, [], 'the ticket leaves with the call');

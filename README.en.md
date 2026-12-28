@@ -101,18 +101,19 @@ What you get is the same recipe as on Pi:
 - **Loading** a profile fills any key its own `config.json` leaves out from this file, then the built-in defaults.
 - Invalid keys are dropped with a warning, never fatal.
 
-## The status line: who is working, and where it waits
+## The activity line: who is working, and where it waits
 
-While anything is at work, the footer line ends with a `▶` activity segment (refreshed every second; gone once everything has ended):
+While anything is at work, a `▶` activity line appears under the editor (refreshed every second; gone once everything has ended), leaving the footer line alone:
 
 ```
-InfiniteChat: kkws-console · sub … · cmp … · 9315 messages · 1 pending · 0 agents · ▶ main · waiting summaries 1m40s · 2 building | cmp×2 · try 3/5 · xhigh · 1m40s · think 12k text 0 · 18 tok/s · silent 20s | sub r3 · bash 4m
+ ▶ main · waiting summaries 1m40s · 2 building | cmp×2 · try 3/5 · xhigh · 1m40s · think 12k text 0 · 18 tok/s · silent 20s | sub r3 · bash 4m
 ```
 
 - `main`: `waiting summaries Ns · N building` (waiting for the compactor before the turn starts) / while streaming `think N text N · N tok/s` / `bash 4m` (a tool running) / `…` (between steps);
 - `sub rN`: as main; `cmp` / `ask` / `handoff`: background model calls — `try n/5 · effort`, `429 backoff 15s` / `retry in Ns`, `cache Ns` (waiting for another compaction to warm the prompt cache); several of a kind show as `cmp×3`, the oldest speaking for them;
 - The two kinds of "stuck" read directly: `no output yet 45s` (asked more than 5 seconds ago, the gateway has not answered at all) and `silent 20s` (the stream stopped mid-way);
-- tok/s is an estimate (one token per CJK character, one per four other characters, over a 2-second window); while the turn waits for summaries, Pi's working message carries the same segment.
+- tok/s is an estimate (one token per CJK character, one per four other characters, over a 2-second window);
+- When the terminal is too narrow the line breaks only between callers (a caller's tok/s is never left on a line of its own), continued lines indented two spaces under the first; while the turn waits for summaries, Pi's working message only says it is waiting — the details are on this line.
 
 **Summary wait**: the settings page's `Summary wait` (`waitSeconds`, default 60; `0` = as long as it takes). Once a turn has waited that long for pending summaries it goes on: lines not summarized yet are marked `(not summarized yet: zoom it)` in the view, the compaction finishes in the background, and a warning says so. The mid-turn refresh (moving a long turn's steps into memory) is bound by the same limit. dsh's settings page has the same entry.
 
