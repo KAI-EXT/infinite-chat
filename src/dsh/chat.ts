@@ -139,8 +139,9 @@ export function dshChat(ctx: Context, defaults: DshChatOptions = {}): DshChat {
     const assembler = new BlockAssembler()
     for await (const chunk of call.stream(generate)) {
       assembler.push(chunk)
-      if (chunk.type === 'text-delta' || chunk.type === 'reasoning-delta' || chunk.type === 'tool-call-delta') stream.push(chunk.type)
-      else if (chunk.type === 'finish' && chunk.reason.kind !== 'stop' && chunk.reason.kind !== 'tool-calls') stream.push(chunk.reason.kind)
+      if (chunk.type === 'text-delta' || chunk.type === 'reasoning-delta') stream.push({ type: chunk.type, delta: chunk.text })
+      else if (chunk.type === 'tool-call-delta') stream.push({ type: chunk.type, delta: chunk.argumentsDelta })
+      else if (chunk.type === 'finish' && chunk.reason.kind !== 'stop' && chunk.reason.kind !== 'tool-calls') stream.push({ type: chunk.reason.kind })
     }
     return reply(model, assembler.blocks(), assembler.usage, assembler.finish)
   }
@@ -168,7 +169,7 @@ function failure(model: ChatModel, error: unknown): AssistantMsg {
 /** A streamed reply the caller may read, stop reading early, or ignore: the call is driven eagerly and `result()`
  * always settles, so the cache-priming read in `compactor.ts` costs nothing when it breaks after the first event. */
 class Queue implements ChatStream {
-  private readonly events: string[] = []
+  private readonly events: { type: string; delta?: string }[] = []
   private readonly wake: (() => void)[] = []
   private done = false
   private settle!: (message: AssistantMsg) => void
@@ -177,9 +178,9 @@ class Queue implements ChatStream {
   constructor() {
     this.finished = new Promise(resolve => { this.settle = resolve })
   }
-  push(type: string) {
+  push(event: { type: string; delta?: string }) {
     if (this.done) return
-    this.events.push(type)
+    this.events.push(event)
     this.wake.shift()?.()
   }
   end(message: AssistantMsg) {
@@ -192,7 +193,7 @@ class Queue implements ChatStream {
   async *[Symbol.asyncIterator]() {
     for (;;) {
       const next = this.events.shift()
-      if (next !== undefined) { yield { type: next }; continue }
+      if (next !== undefined) { yield next; continue }
       if (this.done) return
       await new Promise<void>(resolve => { this.wake.push(resolve) })
     }

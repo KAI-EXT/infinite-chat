@@ -7,8 +7,8 @@ export interface ChatModel {
 }
 
 /** A streamed reply. Iterating it yields the provider's events — the compactor waits for the first one, which
- * proves the cached prefix is readable — and `result()` is the finished message. */
-export interface ChatStream extends AsyncIterable<{ type: string }> {
+ * proves the cached prefix is readable — and `result()` is the finished message. A delta carries its text. */
+export interface ChatStream extends AsyncIterable<{ type: string; delta?: string }> {
   result(): Promise<AssistantMsg>;
 }
 

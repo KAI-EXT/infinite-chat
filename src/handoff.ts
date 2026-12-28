@@ -6,6 +6,7 @@ import type { ModelChoice } from './types.ts';
 import { HANDOFF } from './prompts.ts';
 import { undelivered, type RunInfo } from './runs.ts';
 import { textContent } from './transcript.ts';
+import { through, type Meter } from './activity.ts';
 
 export interface HandoffEvidence { run: RunInfo; messages: AgentMessage[]; transcriptError?: string }
 
@@ -31,8 +32,10 @@ function formatEvidence({ run, messages, transcriptError }: HandoffEvidence) {
 
 /** Summarize in one call when possible; otherwise fold chunks with the prior handoff included in the budget. */
 export function createHandoffSummarizer(chat: Chat, choice: () => ModelChoice,
-  usage: (message: AssistantMsg) => void, retryDelays?: readonly number[]) {
+  usage: (message: AssistantMsg) => void, retryDelays?: readonly number[], meter?: Meter) {
   return async (run: RunInfo, messages: AgentMessage[], descendants: HandoffEvidence[] = [], signal?: AbortSignal) => {
+    const ticket = meter?.start('handoff');
+    try {
     const selected = choice(), model = chat.find(selected.provider, selected.model);
     if (!model) throw new Error('Profile compactor model unavailable');
     const transcript = Buffer.from([{ run, messages }, ...descendants].map(formatEvidence).join('\n\n'));
@@ -51,14 +54,20 @@ export function createHandoffSummarizer(chat: Chat, choice: () => ModelChoice,
       let end = Math.min(transcript.length, offset + available);
       // Keep multibyte characters intact at chunk boundaries.
       while (end < transcript.length && (transcript[end] & 0xc0) === 0x80) end--;
-      const reply = await retryTransient(chat, () => chat.streamSimple(model, {
-        systemPrompt: HANDOFF,
-        messages: [{ role: 'user', timestamp: Date.now(), content: prefix + transcript.subarray(offset, end).toString('utf8') }],
-      }, { reasoning: reasoningFor(chat, model, selected.thinking), maxTokens, signal: AbortSignal.any([AbortSignal.timeout(300_000), ...signal ? [signal] : []]) }).result(), usage, retryDelays, signal);
+      const reply = await retryTransient(chat, async () => {
+        ticket?.restart();
+        const stream = chat.streamSimple(model, {
+          systemPrompt: HANDOFF,
+          messages: [{ role: 'user', timestamp: Date.now(), content: prefix + transcript.subarray(offset, end).toString('utf8') }],
+        }, { reasoning: reasoningFor(chat, model, selected.thinking), maxTokens, signal: AbortSignal.any([AbortSignal.timeout(300_000), ...signal ? [signal] : []]) });
+        await through(stream, ticket);
+        return stream.result();
+      }, usage, retryDelays, signal, undefined, ticket);
       summary = handoffText(reply);
       offset = end;
     }
     return withUndelivered(run, summary);
+    } finally { ticket?.end(); }
   };
 }
 

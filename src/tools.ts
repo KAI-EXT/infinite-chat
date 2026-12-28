@@ -9,6 +9,7 @@ import type { AssistantMsg, ModelChoice } from './types.ts';
 import { flat, PAGE, start, type Memory } from './memory.ts';
 import { loadImages } from './images.ts';
 import { runTranscript } from './transcript.ts';
+import type { Meter } from './activity.ts';
 export const result = (text: string) => ({ content: [{ type: 'text' as const, text }], details: {} });
 export const SEARCH_PAGE = 20;
 const SNIPPET = 200;
@@ -111,9 +112,11 @@ const askParameters = Type.Object({ question: Type.String({ minLength: 1 }),
 
 /** Ask one question about archived memory through the profile's compactor model, so a huge line or a
  * subagent's whole chat never enters the asking agent's context; only the answer does. */
-export const askTool = ({ memory, runs, choice, onUsage }: {
+export const askTool = ({ memory, runs, choice, onUsage, meter }: {
   memory: () => Memory; runs?: (id: string) => readonly AgentMessage[] | undefined;
   choice: () => ModelChoice; onUsage?: (message: AssistantMsg, session: string) => void;
+  /** Shows the call on the status line while it runs. */
+  meter?: () => Meter | undefined;
 }) => ({ name: 'ask', label: 'Ask memory',
   description: `Answer one question about archived memory without loading it into context: ask('what did the user decide about X?', id, n) reads line id+n whole (n a power of 2, like zoom) and returns only the answer; ask('...', "<run id>") does the same for a subagent's whole chat. Prefer it over zoom when the text is huge and one fact or a summary is enough; zoom still gives the text itself.`,
   parameters: askParameters,
@@ -133,6 +136,6 @@ export const askTool = ({ memory, runs, choice, onUsage }: {
       note = staleFiles(m, id, archive);
     }
     const text = await answer(piChat(registry), choice, askArchive(archive), question,
-      message => onUsage?.(message, ctx?.sessionManager?.getSessionId() ?? ''), _signal);
+      message => onUsage?.(message, ctx?.sessionManager?.getSessionId() ?? ''), _signal, meter?.());
     return result(text + note);
   } });

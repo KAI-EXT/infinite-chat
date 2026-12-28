@@ -429,7 +429,7 @@ async function waitForSummaries(failure: string | undefined, shown: (working: (s
         if (compression && failure) {
           reply.stopReason = 'error'; reply.errorMessage = failure;
           // Fail only once the turn is waiting, so the message has to change while it is shown.
-          const fail = () => working.at(-1) === 'Waiting for InfiniteChat summaries…' ? (stream.push({ type: 'error', reason: 'error', error: reply }), stream.end()) : options?.signal?.aborted || setTimeout(fail, 10);
+          const fail = () => working.at(-1)?.startsWith('Waiting for InfiniteChat summaries…') ? (stream.push({ type: 'error', reason: 'error', error: reply }), stream.end()) : options?.signal?.aborted || setTimeout(fail, 10);
           fail();
         } else if (compression) {
           reply.stopReason = 'aborted'; reply.errorMessage = 'closed';
@@ -461,16 +461,20 @@ async function waitForSummaries(failure: string | undefined, shown: (working: (s
   }
 }
 
+/** The working message without the activity segment that follows it: what each summary at work is doing, with its age. */
+const said = (message: string | undefined) => message?.replace(/ · (main|sub r\d+|cmp|ask|handoff)(×\d+)? · .*/, '');
+
 test('an aborted wait for summaries clears the working message', async () => {
   const { seen, working } = await waitForSummaries(undefined, w => w.includes('Waiting for InfiniteChat summaries…'));
-  assert.deepEqual(seen, ['Waiting for InfiniteChat summaries…'], 'the second turn waits for summaries');
+  assert.deepEqual([...new Set(seen.map(said))].filter(Boolean), ['Waiting for InfiniteChat summaries…'], 'the second turn waits for summaries');
   assert.equal(working.at(-1), undefined, 'the message is cleared although the wait threw');
-  assert.equal(working.length, 2);
+  assert.ok(working.length >= 2);
 });
 
 test('a failing summarizer says why the turn is waiting, then the turn goes on without the missing summary', async () => {
   const { seen, asked } = await waitForSummaries('No API key for anthropic', (_, asked) => asked.length > 1);
-  assert.deepEqual(seen.slice(0, 2), ['Waiting for InfiniteChat summaries…', 'Waiting for InfiniteChat summaries… failing: No API key for anthropic (see /infinite-chat model)']);
+  assert.deepEqual([...new Set(seen.map(said))].filter(Boolean), ['Waiting for InfiniteChat summaries…', 'Waiting for InfiniteChat summaries… failing: No API key for anthropic (see /infinite-chat model)']);
+  assert.match(seen[0]!, / · cmp · try 1\/5 · \d+s$/, 'while it waits, the message says what the compactor is doing');
   assert.equal(seen.at(-1), undefined, 'the message is cleared once the wait gives up');
   assert.match(asked.at(-1)!, /not summarized yet: zoom it\)[\s\S]*Second question\./);
 });

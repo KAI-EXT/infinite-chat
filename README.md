@@ -66,7 +66,7 @@ dsh plugin --profile <name> add /abs/path/to/infinite-chat
 - 摘要、`ask` 都走压缩器模型:配置里的 `compactor` 为空时就用当前会话自己的模型。
 - 记忆落在 `$DSH_HOME/infinite-chat/workspaces/<目录名>-<哈希>/`,按工作目录共享——同一目录的多次会话共有一段记忆。
 - `/infinite-chat` 命令:`stats`(默认)、`find <文本>`、`zoom <id> [n]`、`usage`、`settings`。
-- 配置项(`lang` / `viewKB` / `keeperKB` / `summaries` / `compactor.*`)由 schema 直接投影到 dsh 的设置页。
+- 配置项(`lang` / `viewKB` / `keeperKB` / `summaries` / `waitSeconds` / `compactor.*`)由 schema 直接投影到 dsh 的设置页。
 
 **没有移植**:配置档案(profile 目录、锁、重命名、旧档案转换)、双窗桥、pi 会话导入、子代理(`agents.ts` 整块是 pi 的会话 API 写的;dsh 自带的 subagent 工具可用)。工作目录请只让一个 dsh 进程写:两个进程同时开同一目录会让记忆日志出现重复序号。
 
@@ -102,6 +102,21 @@ dsh plugin --profile <name> add /abs/path/to/infinite-chat
 - **创建**配置档案时,向导从这些值开始,并把最终选择固化到该配置档案的 `config.json`（而非代码内置默认值）。在此文件不存在时的首次创建,会依据向导中的选择生成这个文件。
 - **加载**配置档案时,其自身 `config.json` 缺失的键先由这个文件补齐,再由内置默认值补齐。
 - 无效的键会被丢弃并给出警告,绝不会导致致命错误。
+
+## 状态条：谁在干活、卡在哪
+
+有东西在工作时，footer 那行末尾出现 `▶` 活动段（每秒刷新；全部结束即消失）：
+
+```
+InfiniteChat: kkws-console · sub … · cmp … · 9315 条消息 · 1 条待处理 · 0 个代理 · ▶ main · 等摘要 1m40s · 2 个在压 | cmp×2 · 第 3/5 试 · xhigh · 1m40s · 思考 12k 正文 0 · 18 tok/s · 20s无输出 | sub r3 · bash 4m
+```
+
+- `main`：`等摘要 Ns · N 个在压`（本轮开始前在等压缩）/ 流式中 `思考 N 正文 N · N tok/s` / `bash 4m`（工具执行中）/ `…`（步骤间隙）；
+- `sub rN`：同 main；`cmp` / `ask` / `handoff`：后台模型调用——`第 n/5 试 · 思考级别`、`429 退避 15s` / `Ns后重试`、`等缓存`（在等另一次压缩把缓存预热）；同类多个显示 `cmp×3`，取最老的那个；
+- 两种“卡住”直接可读：`尚无输出 45s`（请求已发出 5 秒以上、网关一个字没回）和 `20s无输出`（流中途停了）；
+- tok/s 是估算（CJK 1 字 1 token，其余 4 字符 1 token，2 秒窗口）；等摘要时 working 行也带同样的活动段。
+
+**等待上限**：设置页 `等待摘要上限`（`waitSeconds`，默认 60 秒，`0` = 一直等）。本轮开始前等摘要超过这个时间就继续：尚未摘要的行在视图里标 `(not summarized yet: zoom it)`，压缩在后台继续，并给一条 warning。轮中刷新（把本轮前段移入视图）同样受限。dsh 侧设置页有同名项。
 
 ## ohos 说明
 

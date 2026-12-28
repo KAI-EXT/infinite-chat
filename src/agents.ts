@@ -18,6 +18,7 @@ import { Type, type Static } from 'typebox';
 import { result } from './tools.ts';
 import { handoffText, withUndelivered, type HandoffEvidence } from './handoff.ts';
 import { DEFAULT_SETTINGS, type Settings } from './settings.ts';
+import { IDLE, Tally, type Meter, type Ticket } from './activity.ts';
 import { THINKING } from './profiles.ts';
 
 export interface LiveRun {
@@ -38,6 +39,9 @@ export interface LiveRun {
   batch?: { ids: string[]; reports: Map<string, string> };
   /** Why stop() ended it; the first stop wins. Unset for a connected run: its handoff says how it ended, and it cannot be resumed. */
   stoppedBy?: StopCause;
+  /** Its line on the status while its agent loop runs (see `observe`). */
+  ticket?: Ticket;
+  progress?: Tally;
 }
 /** `parent`: the agent that started it was stopped, or ended while it still worked. `pi`: Pi closed or reloaded while it was paused (working runs are cut off and resumed instead); a paused child whose parent still works gets `parent`, since close() stops that parent, which marks its descendants first. */
 type StopCause = 'user' | 'parent' | 'pi';
@@ -57,6 +61,8 @@ interface Options { parentSession?: string; usage?: UsageLedger; createSession?:
   settings?: () => Partial<Settings>;
   /** The compactor's handoff, when the window can't write its own. */
   summarizeHandoff?: (run: RunInfo, messages: AgentMessage[], descendants?: HandoffEvidence[], signal?: AbortSignal) => Promise<string>;
+  /** Shows each run on the status line while it works. */
+  meter?: Meter;
   /** How long a window may take to write its handoff before the compactor writes it; 5 minutes by default. */
   windowHandoffTimeout?: number }
 
@@ -214,6 +220,7 @@ export class Children {
   private observe(live: LiveRun, event: AgentSessionEvent) {
     try {
       live.updated = Date.now();
+      this.show(live, event);
       if (event.type === 'message_update') live.streaming = event.message;
       if (event.type === 'message_end') {
         live.streaming = undefined;
@@ -232,6 +239,21 @@ export class Children {
       if (event.type === 'tool_execution_end') live.tools.delete(event.toolCallId);
       this.changed();
     } catch (error) { this.warn(`Could not record subagent activity: ${String(error)}`); }
+  }
+  /** The run's status line while its agent loop runs: streaming (with its rate), a tool, or between steps. A run that waits
+   * for its children has no loop running, so it shows nothing: nothing of it moves. */
+  private show(live: LiveRun, event: AgentSessionEvent) {
+    const meter = this.options.meter;
+    if (!meter) return;
+    if (event.type === 'agent_start') live.ticket?.end(), live.ticket = meter.start(`sub ${live.info.id}`);
+    const ticket = live.ticket;
+    if (!ticket) return;
+    if (event.type === 'message_start' && event.message.role === 'assistant') { live.progress = new Tally(ticket); ticket.restart(); }
+    else if (event.type === 'message_update' && event.message.role === 'assistant') live.progress?.read(event.message);
+    else if (event.type === 'message_end' && event.message.role === 'assistant') ticket.at(IDLE);
+    else if (event.type === 'tool_execution_start') ticket.at({ kind: 'tool', name: event.toolName });
+    else if (event.type === 'tool_execution_end') ticket.at(IDLE);
+    else if (event.type === 'agent_end') { ticket.end(); live.ticket = undefined; }
   }
   async spawn(tasks: Task[], cwd: string, signal?: AbortSignal, parentId?: string, connected = false) {
     return (await this.launch(tasks, cwd, signal, parentId, connected)).ids;
@@ -316,7 +338,7 @@ export class Children {
     } catch (error) {
       for (const child of launched) {
         await this.shutdown(child.session); // Extensions such as MCP close their connections and stop their server processes.
-        this.dispose(child.session); this.running.delete(child.info.id);
+        this.dispose(child.session); child.ticket?.end(); this.running.delete(child.info.id);
         transition(child.info, 'failed'); child.info.ended = Date.now(); child.info.report = `Launch failed: ${String(error)}`;
         if (child.info.connected) child.info.handoff = { reason: signal?.aborted ? 'disconnected' : 'failed' };
         this.save(child.info);
@@ -504,7 +526,7 @@ export class Children {
       } finally {
         await this.shutdown(session);
         // A failed dispose must neither keep the slot taken nor drop the report below.
-        this.dispose(session); this.running.delete(info.id);
+        this.dispose(session); live?.ticket?.end(); this.running.delete(info.id);
       }
     }
     if (info.cutOff) {

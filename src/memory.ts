@@ -348,17 +348,21 @@ export class Memory {
    * for the missing lines, `lastError` says why, and the failed nodes are still retried in the background. 'tree' waits for every
    * node, through failures. As in the recipe, the view may run over budget until pending merges land.
    * 'ahead' (imports) waits until a new message's node would start at once. Due merges count too: messages go first, so a steady
-   * stream of them would otherwise take every worker and the views could never merge. */
-  async settle(signal?: AbortSignal, until: 'turn' | 'tree' | 'ahead' = 'turn'): Promise<void> {
+   * stream of them would otherwise take every worker and the views could never merge.
+   * With a `budget` in ms, a wait that runs out resolves false instead: the caller goes on with placeholders, as after a failure, and
+   * the builds finish in the background. */
+  async settle(signal?: AbortSignal, until: 'turn' | 'tree' | 'ahead' = 'turn', budget?: number): Promise<boolean> {
     const done = () => until === 'tree' ? this.ready && this.busy.size === 0 && this.tree.size === this.expectedNodes()
       : until === 'ahead' ? this.unbuilt.size + this.merges.size < this.jobs
       : this.ready || this.stalled;
-    if (done()) return;
+    if (done()) return true;
     if (this.stopped || signal?.aborted) throw new Error('Memory wait cancelled.');
-    await new Promise<void>((resolve, reject) => {
-      const cleanup = () => { this.events.off('change', check); signal?.removeEventListener('abort', abort); };
+    return new Promise<boolean>((resolve, reject) => {
+      const timer = budget ? setTimeout(() => { cleanup(); resolve(false); }, budget) : undefined;
+      timer?.unref?.();
+      const cleanup = () => { clearTimeout(timer); this.events.off('change', check); signal?.removeEventListener('abort', abort); };
       const abort = () => { cleanup(); reject(new Error('Memory wait cancelled.')); };
-      const check = () => { if (this.stopped) abort(); else if (done()) { cleanup(); resolve(); } };
+      const check = () => { if (this.stopped) abort(); else if (done()) { cleanup(); resolve(true); } };
       this.events.on('change', check); signal?.addEventListener('abort', abort, { once: true }); check();
     });
   }

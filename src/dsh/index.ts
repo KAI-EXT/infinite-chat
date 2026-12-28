@@ -40,6 +40,7 @@ export interface Config {
   keeperKB: number
   summaries: number
   summaryAcceptBytes: number
+  waitSeconds: number
   compactor: { provider: string; model: string; thinking: ThinkingLevel }
 }
 
@@ -55,6 +56,8 @@ export const Config: z<Config> = z.object({
     .description('Summaries built at once. Keep it below the provider parallel cap.'),
   summaryAcceptBytes: z.number().min(512).default(640)
     .description('Summary lines up to this size are kept instead of retried; the compactor aims for 512.'),
+  waitSeconds: z.number().min(0).max(3600).default(60)
+    .description('How long a turn may wait for pending summaries before going on without them; they finish in the background. 0: as long as it takes.'),
   compactor: z.object({
     provider: z.string().default('')
       .description('Provider for summaries and ask. Empty: the session\'s own model.'),
@@ -126,7 +129,7 @@ export function apply(ctx: Context, config: Config): void {
       const head = session.surface.nodes[0]
       if (head === undefined || session.eventAt(head)?.type !== 'system/message') return next()
       if (step <= 1 || tailBytes(session) > config.viewKB * 1000) {
-        await memory.settle(signal)
+        await memory.settle(signal, 'turn', config.waitSeconds * 1000)
         const text = memory.render()
         if (memory.view.length === 0) return next()
         const view = findView(session)

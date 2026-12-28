@@ -41,6 +41,7 @@ import { mainTitle, TabTitle } from './title.ts';
 import { showModelPicker, showSettings } from './settings-page.ts';
 import { showMenu } from './menu.ts';
 import { bi, t } from './i18n.ts';
+import { IDLE, Meter, STREAMING, Tally, renderActivity, type Ticket } from './activity.ts';
 
 const binding = 'infinite-chat.profile';
 /** Sessions bound by pi-optchat keep resuming: the old key is read, only the new one is written. */
@@ -58,7 +59,7 @@ const toggle = (prompt: string, line: string, on: boolean, after: string) => on 
 /** A report run while idle reuses the last built prompt, so Previous exchange and Memory search changes since then are applied here. */
 const promptFor = (prompt: string, { previousExchange, memorySearch }: ProfileConfig) =>
   allowSearch(toggle(toggle(prompt, CONTINUITY, previousExchange, VIEW_DOC), SEARCH_DOC, memorySearch, previousExchange ? VIEW_DOC + CONTINUITY : VIEW_DOC), memorySearch);
-interface Active { name: string; dir: string; config: ProfileConfig; memory: Memory; inbox: Inbox; children: Children; usage: UsageLedger; unlock: () => Promise<void> }
+interface Active { name: string; dir: string; config: ProfileConfig; memory: Memory; inbox: Inbox; children: Children; usage: UsageLedger; meter: Meter; unlock: () => Promise<void> }
 
 /** InfiniteChat's own version, read from the package.json beside src/ (in the checkout and the npm package alike); none if unreadable. */
 export const version = ((): string | undefined => {
@@ -101,6 +102,16 @@ export default function infiniteChat(pi: ExtensionAPI) {
   const shortcut = inspectorShortcut();
   const title = new TabTitle();
   let working = false;
+  /** The status line's clock, re-rendering once a second while anything is at work; `waiting` is the working message shown while the
+ * main agent waits for its summaries, which the clock refreshes too. */
+  let ticker: ReturnType<typeof setInterval> | undefined;
+  /** The open profile's UI, for the clock's renders (Pi hands a context to handlers only). */
+  let ui: ExtensionContext['ui'] | undefined;
+  let unwatch: (() => void) | undefined;
+  let waiting: (() => void) | undefined;
+  /** The main agent's own line while it works. */
+  let main: Ticket | undefined;
+  let mainProgress: Tally | undefined;
   let untitle: (() => void) | undefined;
   const showTitle = (ctx: ExtensionContext) => {
     const a = active;
@@ -166,6 +177,8 @@ export default function infiniteChat(pi: ExtensionAPI) {
   const required = () => { if (!active) throw new Error('Choose an InfiniteChat profile first: /infinite-chat profile'); return active; };
   /** Full model identity for the footer: provider/model(thinking). */
   const modelTag = ({ provider, model, thinking }: ModelChoice) => `${provider}/${model}(${thinking})`;
+  /** What is at work now, for the status line: each try, tool and wait with its age, and a rate while text streams.
+   * Re-rendered by a ticker while anything is at work, since a stuck call produces no event to render on. */
   const status = (ctx: ExtensionContext) => {
     const a = active;
     if (!a) { ctx.ui.setStatus('infinite-chat', 'InfiniteChat: choose profile'); return; }
@@ -174,7 +187,8 @@ export default function infiniteChat(pi: ExtensionAPI) {
     let note = '';
     try { note = importing ? t(lang, bi(' · importing', ' · 导入中')) : pendingImport(a.dir) ? t(lang, bi(' · import paused: /infinite-chat import', ' · 导入已暂停：/infinite-chat import')) : ''; }
     catch { note = t(lang, bi(' · import journal invalid', ' · 导入日志无效')); }
-    ctx.ui.setStatus('infinite-chat', `InfiniteChat: ${a.name} · sub ${modelTag(a.config.subagent)} · cmp ${modelTag(a.config.compactor)} · ${t(lang, bi('{0} messages · {1} pending · {2} agents', '{0} 条消息 · {1} 条待处理 · {2} 个代理'), a.memory.root.length, a.memory.pending, a.children.ids.length)}${note}`);
+    const activity = renderActivity(a.meter, Date.now(), lang);
+    ctx.ui.setStatus('infinite-chat', `InfiniteChat: ${a.name} · sub ${modelTag(a.config.subagent)} · cmp ${modelTag(a.config.compactor)} · ${t(lang, bi('{0} messages · {1} pending · {2} agents', '{0} 条消息 · {1} 条待处理 · {2} 个代理'), a.memory.root.length, a.memory.pending, a.children.ids.length)}${note}${activity ? ` · ▶ ${activity}` : ''}`);
   };
   // `steered` describes this process's Pi queue, so it is not journaled.
   const saveReports = () => { if (active) atomicWrite(join(active.dir, 'pending-reports.json'), JSON.stringify(reports, (key, value: unknown) => key === 'steered' ? undefined : value)); };
@@ -211,6 +225,8 @@ export default function infiniteChat(pi: ExtensionAPI) {
     saveReports();
   };
   const stop = async () => {
+    clearInterval(ticker); ticker = undefined; waiting = undefined; ui = undefined; unwatch?.(); unwatch = undefined;
+    main?.end(); main = undefined; mainProgress = undefined;
     remote?.close(); remote = undefined; joined?.close(); joined = undefined;
     inspectorController?.abort(); unmountNavigation?.(); unmountNavigation = undefined;
     stopping = true; importController?.abort(); await importTask?.catch(() => {});
@@ -353,6 +369,8 @@ export default function infiniteChat(pi: ExtensionAPI) {
       const config = loadConfig(dir, loadGlobalConfig(warning => ctx.ui.notify(warning, 'warning')));
       lang = config.lang;
       const sessionId = ctx.sessionManager.getSessionId();
+      const meter = new Meter(); ui = ctx.ui;
+      unwatch = meter.onChange(() => { if (ui && active?.meter === meter && !stopping) status({ ui } as ExtensionContext); });
       const usage = new UsageLedger(dir);
       usage.backfill(ctx.sessionManager.getEntries(), sessionId);
       const pending = join(dir, 'pending-reports.json');
@@ -361,21 +379,25 @@ export default function infiniteChat(pi: ExtensionAPI) {
       const memory = await Memory.open(memoryDirectory(dir), createCompressor(piChat(ctx.modelRegistry), () => config.compactor, message => {
         usage.compression(message, 'compactor', sessionId);
         status(ctx);
-      }, () => config.summaryAcceptBytes), warning => ctx.ui.notify(warning, 'error'), config.viewKB * 1000, config.jobs);
+      }, () => config.summaryAcceptBytes, undefined, meter), warning => ctx.ui.notify(warning, 'error'), config.viewKB * 1000, config.jobs);
       openingMemory = memory;
       const inbox = new Inbox(dir);
       const recovered = pendingImport(dir) ? 0 : inbox.recover(memory);
       if (recovered) ctx.ui.notify(t(lang, bi('Recovered {0} unanswered inputs into {1}\'s memory. Ask to continue them when ready.', '已将 {0} 条未回应的输入恢复到 {1} 的记忆。准备好后可让代理继续处理。'), recovered, name), 'info');
       const children = new Children(memory, ctx.modelRegistry, () => config.subagent, () => `${instructions(dir)}\n\n${IMPORT_GUIDANCE}`,
-        deliverReport, text => ctx.ui.notify(text, 'error'), dir, { parentSession: sessionId, usage, builtins: () => loadedBuiltins(pi), settings: () => config, hold: holdReports,
-          summarizeHandoff: createHandoffSummarizer(piChat(ctx.modelRegistry), () => config.compactor, message => usage.compression(message, 'compactor', sessionId)) });
+        deliverReport, text => ctx.ui.notify(text, 'error'), dir, { parentSession: sessionId, usage, builtins: () => loadedBuiltins(pi), settings: () => config, hold: holdReports, meter,
+          summarizeHandoff: createHandoffSummarizer(piChat(ctx.modelRegistry), () => config.compactor, message => usage.compression(message, 'compactor', sessionId), undefined, meter) });
       const loggedReports = new Set(memory.root.map(e => e.receipt));
       // Reports a crash held back with their unfinished siblings are delivered now, as they are.
       reports = saved.map(s => typeof s === 'string' ? { text: s } : { text: s.text, count: s.count })
         .filter(r => !loggedReports.has(reportReceipt(r.text)));
       atomicWrite(pending, JSON.stringify(reports));
       rememberProfile(name, ctx.cwd);
-      active = { name, dir, config, memory, inbox, children, usage, unlock }; fault = undefined; idle = () => ctx.isIdle();
+      active = { name, dir, config, memory, inbox, children, usage, meter, unlock }; fault = undefined; idle = () => ctx.isIdle();
+      clearInterval(ticker); ticker = setInterval(() => {
+        // Only while something is at work: an idle line is already complete, and pi-cache-optimizer reads the footer too.
+        if (ui && active?.meter === meter && active.meter.live.length && !stopping) { status({ ui } as ExtensionContext); waiting?.(); }
+      }, 1000).unref?.();
       await restoreMain(ctx, active);
       if (ctx.mode === 'tui') unmountNavigation = mountNavigation(ctx, children, memory, shortcut, page => { void inspect(ctx, page); });
       // A one-shot run (`pi -p`, JSON) exits after its own prompt, which would end every conversation connected to it.
@@ -393,6 +415,7 @@ export default function infiniteChat(pi: ExtensionAPI) {
       setImmediate(() => { if (active?.memory === memory && !pendingImport(dir)) for (const r of queuedReports) sendReport(r); });
     } catch (error) {
       await closeWindows?.(); closeWindows = undefined;
+      unwatch?.(); unwatch = undefined;
       untitle?.(); untitle = undefined; title.clear();
       if (active && active.memory === openingMemory) {
         unmountNavigation?.(); unmountNavigation = undefined;
@@ -553,6 +576,7 @@ export default function infiniteChat(pi: ExtensionAPI) {
   // A report sent while Pi is idle starts its run without before_agent_start; it reuses the last built prompt.
   pi.on('agent_start', (_event, ctx) => {
     working = true; showTitle(ctx);
+    main?.end(); main = active?.meter.start('main');
     if (active && !runStarted) startRun(ctx);
   });
   pi.on('before_agent_start', (event, ctx) => {
@@ -567,7 +591,15 @@ export default function infiniteChat(pi: ExtensionAPI) {
     prompt = event.systemPrompt;
   });
   const DUPLICATE_REPORT = '(duplicate report, already delivered)';
+  /** Waits for the view's summaries before the main agent asks anything, with the profile's budget ("Summary wait", 0: as long as it
+ * takes). Over budget the turn goes on: the lines still unbuilt say so in the view and can be zoomed, and they finish in the background. */
+  const settle = async (a: Active, ctx: ExtensionContext) => {
+    main?.at({ kind: 'waiting', detail: () => t(a.config.lang, bi('{0} building', '{0} 个在压'), a.memory.active) });
+    try { return await a.memory.settle(ctx.signal, 'turn', a.config.waitSeconds * 1000); }
+    finally { main?.at(IDLE); }
+  };
   pi.on('message_end', async (event, ctx) => {
+    if (event.message.role === 'assistant') main?.at(IDLE);
     if (!active || !runStarted) return;
     const bounded = boundedMessage(event.message);
     const message = asUser(bounded);
@@ -604,24 +636,35 @@ export default function infiniteChat(pi: ExtensionAPI) {
     }
     if (bounded !== event.message) return { message: piMessage(bounded) };
   });
+  // The main agent's status line: what it streams and the tool it runs between requests. A request's first delta and a
+  // tool's start are events; a request that stalls produces none, which is what the clock is for.
+  pi.on('message_start', (event, ctx) => { if (event.message.role === 'assistant') { mainProgress = new Tally(main); main?.restart(); status(ctx); } });
+  pi.on('message_update', event => { if (event.message.role === 'assistant') mainProgress?.read(event.message); });
+  pi.on('tool_execution_start', (event, ctx) => { main?.at({ kind: 'tool', name: event.toolName }); status(ctx); });
+  pi.on('tool_execution_end', (_event, ctx) => { main?.at(IDLE); status(ctx); });
   pi.on('context_with_system', async (event, ctx) => {
     try {
       if (!active) return; // Plain Pi run: pass context through unmodified.
       const a = required();
       if (importing || pendingImport(a.dir)) throw new Error(t(a.config.lang, bi('Profile is unavailable while importing.', '导入期间配置档案不可用。')));
       if (fault) throw new Error(fault);
+      let inTime = true; // false once a wait for summaries ran out of its budget
       if (view === undefined) {
         // A misconfigured summarizer retries forever, so say why instead of spinning silently.
         let shown: string | undefined;
         const show = () => {
           const error = a.memory.lastError;
+          const activity = renderActivity(a.meter, Date.now(), a.config.lang, 'main');
           const text = t(a.config.lang, bi('Waiting for InfiniteChat summaries…', '正在等待 InfiniteChat 摘要…'))
-            + (error ? t(a.config.lang, bi(' failing: {0}{1}', '，失败：{0}{1}'), oneLine(error), error.includes('/infinite-chat') ? '' : t(a.config.lang, bi(' (see /infinite-chat model)', '（见 /infinite-chat model）'))) : '');
+            + (error ? t(a.config.lang, bi(' failing: {0}{1}', '，失败：{0}{1}'), oneLine(error), error.includes('/infinite-chat') ? '' : t(a.config.lang, bi(' (see /infinite-chat model)', '（见 /infinite-chat model）'))) : '')
+            + (activity ? ` · ${activity}` : '');
           if (text !== shown) ctx.ui.setWorkingMessage(shown = text);
         };
         show();
+        waiting = show;
         const unsubscribe = a.memory.onChange(show);
-        try { await a.memory.settle(ctx.signal); } finally { unsubscribe(); ctx.ui.setWorkingMessage(); }
+        try { inTime = await settle(a, ctx); } finally { waiting = undefined; unsubscribe(); ctx.ui.setWorkingMessage(); }
+        if (!inTime) ctx.ui.notify(t(a.config.lang, bi('InfiniteChat stopped waiting for {1} summaries after {0}s: the turn goes on, and they finish in the background. Lines not summarized yet say so; zoom them when needed.', 'InfiniteChat 等待 {1} 条摘要超过 {0} 秒：本轮继续，摘要在后台完成。尚未摘要的行会标出，需要时请 zoom。'), a.config.waitSeconds, a.memory.pending), 'warning');
         view = a.memory.render(); // Capture old history before logging the new input.
         flush();
       }
@@ -634,9 +677,11 @@ export default function infiniteChat(pi: ExtensionAPI) {
       if (refresh) {
         const { cut, size } = refresh, began = Date.now();
         ctx.ui.setWorkingMessage(t(a.config.lang, bi('InfiniteChat: moving this turn\'s {0}k tokens into memory…', 'InfiniteChat：正在把本轮的 {0}k 个 token 移入记忆…'), Math.round(size / 4000)));
-        try { flush(); await a.memory.settle(ctx.signal); } finally { ctx.ui.setWorkingMessage(); }
+        try { flush(); inTime = await settle(a, ctx); } finally { ctx.ui.setWorkingMessage(); }
         view = a.memory.render(); keep = cut;
-        ctx.ui.notify(t(a.config.lang, bi('InfiniteChat moved {0}k tokens of this turn into memory ({1}s).', 'InfiniteChat 已把本轮的 {0}k 个 token 移入记忆（{1} 秒）。'), Math.round(size / 4000), ((Date.now() - began) / 1000).toFixed(1)), 'info');
+        ctx.ui.notify(inTime
+          ? t(a.config.lang, bi('InfiniteChat moved {0}k tokens of this turn into memory ({1}s).', 'InfiniteChat 已把本轮的 {0}k 个 token 移入记忆（{1} 秒）。'), Math.round(size / 4000), ((Date.now() - began) / 1000).toFixed(1))
+          : t(a.config.lang, bi('InfiniteChat moved {0}k tokens of this turn into memory after {1}s, {2} summaries still pending in the background.', 'InfiniteChat 等待 {1} 秒后把本轮的 {0}k 个 token 移入记忆，{2} 条摘要仍在后台进行。'), Math.round(size / 4000), ((Date.now() - began) / 1000).toFixed(1), a.memory.pending), 'info');
       }
       // Built on every call, unlike the view, so it is never out of date; it goes last, after everything cached.
       return { messages: piMessages(buildContext(event.messages, refreshedRun(run, keep, TURN_REFRESHED), view, promptFor(prompt, a.config), previous, atWork(a.children.working))) };
@@ -648,7 +693,8 @@ export default function infiniteChat(pi: ExtensionAPI) {
       return { messages: [{ role: 'system', content: 'InfiniteChat context unavailable. Stop.', timestamp: 0 }] };
     }
   });
-  pi.on('before_provider_request', (event, ctx) => ctx.model?.api === 'anthropic-messages' ? cachePayload(event.payload) : event.payload);
+  // The request is on its way from here, before Pi's first event: a gateway that never answers shows as no output.
+  pi.on('before_provider_request', (event, ctx) => { main?.at(STREAMING); return ctx.model?.api === 'anthropic-messages' ? cachePayload(event.payload) : event.payload; });
   pi.on('cache_warming_decision', () => ({ action: 'stop' }));
   pi.on('session_before_compact', (_event, ctx) => {
     ctx.ui.notify(t(active?.config.lang ?? 'en', bi('InfiniteChat manages history between turns. Pi compaction is disabled; an exceptionally long single run may require stopping and continuing in a new turn.', 'InfiniteChat 在轮次之间管理历史。Pi 压缩已禁用；特别长的单轮可能需要停止并在新一轮继续。')), 'info');
@@ -665,7 +711,9 @@ export default function infiniteChat(pi: ExtensionAPI) {
     // A report steered into this run that never reached it (Esc or a dequeue cleared Pi's queue) is sent again, now as its own turn.
     if (active && !fault && !stopping) for (const r of reports) if (r.steered && !r.batch) sendReport(r);
     if (runStarted) pi.appendEntry(RUN_BOUNDARY, { state: 'end' });
-    runStarted = false; status(ctx);
+    runStarted = false;
+    main?.end(); main = undefined; mainProgress = undefined; // before the last render, so a settled line shows nothing at work
+    status(ctx);
     working = false; showTitle(ctx);
     if (active) {
       const dir = active.dir, lang = active.config.lang;
@@ -682,6 +730,7 @@ export default function infiniteChat(pi: ExtensionAPI) {
     memory: () => required().memory, runs: id => required().children.transcript(id),
     choice: () => required().config.compactor,
     onUsage: (message, session) => required().usage.compression(message, 'ask', session),
+    meter: () => active?.meter,
   }));
   // The tool and its prompt line change together, once per toggle, so the cached prefix is otherwise stable.
   // Synced on save too: a report turn started while idle reuses the tool set without before_agent_start.

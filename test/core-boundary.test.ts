@@ -12,7 +12,7 @@ const ADAPTERS = ['pi', 'dsh'];
 
 /** Files that must be harness-free. Add a file here as it moves into core. */
 const CORE = [
-  'ask.ts', 'browser.ts', 'cache.ts', 'chat.ts', 'checkpoint.ts', 'compactor.ts', 'i18n.ts', 'images.ts',
+  'activity.ts', 'ask.ts', 'browser.ts', 'cache.ts', 'chat.ts', 'checkpoint.ts', 'compactor.ts', 'i18n.ts', 'images.ts',
   'inbox.ts', 'memory.ts', 'profiles.ts', 'prompts.ts', 'sessions.ts', 'settings.ts', 'store.ts',
   'title.ts', 'transcript.ts', 'types.ts', 'usage.ts',
 ];
