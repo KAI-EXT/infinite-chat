@@ -41,8 +41,9 @@ import { createHandoffSummarizer } from './handoff.ts';
 import { mainTitle, TabTitle } from './title.ts';
 import { showModelPicker, showSettings } from './settings-page.ts';
 import { showMenu } from './menu.ts';
-import { bi, t } from './i18n.ts';
+import { bi, t, type Lang } from './i18n.ts';
 import { activitySegments, IDLE, layoutActivity, Meter, STREAMING, Tally, type Ticket } from './activity.ts';
+import { findRunsDir, phaseDurations, taskflowLine, taskflowUpdate, type Durations, type TfState } from './taskflow.ts';
 
 const binding = 'infinite-chat.profile';
 /** Sessions bound by pi-optchat keep resuming: the old key is read, only the new one is written. */
@@ -112,6 +113,8 @@ export default function infiniteChat(pi: ExtensionAPI) {
   let waiting: (() => void) | undefined;
   /** The main agent's own line while it works. */
   let main: Ticket | undefined;
+  /** Taskflow runs on the activity line, by the tool call running them. The run's first update names it and reads its history; later ones refresh it. */
+  const flows = new Map<string, { ticket: Ticket; run: { state: TfState; durations: Durations; lang: Lang } }>();
   let mainProgress: Tally | undefined;
   let untitle: (() => void) | undefined;
   const showTitle = (ctx: ExtensionContext) => {
@@ -253,6 +256,7 @@ export default function infiniteChat(pi: ExtensionAPI) {
     clearInterval(ticker); ticker = undefined; waiting = undefined;
     if (ui && shown !== undefined) { ui.setWidget(STATUS, undefined); shown = undefined; }
     ui = undefined; unwatch?.(); unwatch = undefined;
+    for (const flow of flows.values()) flow.ticket.end(); flows.clear();
     main?.end(); main = undefined; mainProgress = undefined;
     remote?.close(); remote = undefined; joined?.close(); joined = undefined;
     inspectorController?.abort(); unmountNavigation?.(); unmountNavigation = undefined;
@@ -668,7 +672,24 @@ export default function infiniteChat(pi: ExtensionAPI) {
   pi.on('message_start', (event, ctx) => { if (event.message.role === 'assistant') { mainProgress = new Tally(main); main?.restart(); status(ctx); } });
   pi.on('message_update', event => { if (event.message.role === 'assistant') mainProgress?.read(event.message); });
   pi.on('tool_execution_start', (event, ctx) => { main?.at({ kind: 'tool', name: event.toolName }); status(ctx); });
-  pi.on('tool_execution_end', (_event, ctx) => { main?.at(IDLE); status(ctx); });
+  // A taskflow run is a segment of its own while its tool call runs. taskflow reports the whole run about eight times a
+  // second; the segment reads the latest report when drawn, so the second's tick and the phase changes redraw it, not
+  // every report. A flow nested in a phase reports under its own runId and is left to the run that holds it.
+  pi.on('tool_execution_update', event => {
+    const state = taskflowUpdate(event);
+    if (!state) return;
+    const flow = flows.get(event.toolCallId);
+    if (flow) { if (state.runId === flow.run.state.runId) flow.run.state = state; return; }
+    if (!active) return;
+    const run = { state, durations: phaseDurations(findRunsDir(state.cwd), state.flowName, state.runId), lang: active.config.lang };
+    const ticket = active.meter.start(`tf ${state.flowName}`, { kind: 'report', text: () => taskflowLine(run.state, run.durations, Date.now(), run.lang) });
+    flows.set(event.toolCallId, { ticket, run });
+  });
+  pi.on('tool_execution_end', (event, ctx) => {
+    const flow = flows.get(event.toolCallId);
+    if (flow) { flow.ticket.end(); flows.delete(event.toolCallId); }
+    main?.at(IDLE); status(ctx);
+  });
   pi.on('context_with_system', async (event, ctx) => {
     try {
       if (!active) return; // Plain Pi run: pass context through unmodified.

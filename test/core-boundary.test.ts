@@ -14,7 +14,7 @@ const ADAPTERS = ['pi', 'dsh'];
 const CORE = [
   'activity.ts', 'ask.ts', 'browser.ts', 'cache.ts', 'chat.ts', 'checkpoint.ts', 'compactor.ts', 'i18n.ts', 'images.ts',
   'inbox.ts', 'memory.ts', 'profiles.ts', 'prompts.ts', 'sessions.ts', 'settings.ts', 'store.ts',
-  'title.ts', 'transcript.ts', 'types.ts', 'usage.ts',
+  'taskflow.ts', 'title.ts', 'transcript.ts', 'types.ts', 'usage.ts',
 ];
 
 /** Still coupled. Phase 2 (`Msg` / `Usage` / `ChatRegistry`) empties this list; until then it may only shrink —

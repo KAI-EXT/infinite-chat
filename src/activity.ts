@@ -2,8 +2,8 @@ import { bi, t, type Lang } from './i18n.ts';
 import type { Block } from './types.ts';
 
 /** What one thing at work is doing now. The activity line shows it, so a turn that seems stuck says where it waits:
- * a model streaming, a tool running, a 429 backoff, a compressor waiting for its cache, or the main agent waiting
- * for its summaries. Core only records; the activity line (src/index.ts) renders. */
+ * a model streaming, a tool running, a 429 backoff, a compressor waiting for its cache, the main agent waiting
+ * for its summaries, or a taskflow run describing itself. Core only records; the activity line (src/index.ts) renders. */
 export type Phase =
   /** A model request in flight; `n` of `of` at `thinking` says which try of a compressor's it is. */
   | { kind: 'streaming'; n?: number; of?: number; thinking?: string }
@@ -16,7 +16,9 @@ export type Phase =
   /** Between two steps: nothing asked, nothing running. */
   | { kind: 'idle' }
   /** The main agent waiting for its summaries before it asks anything; `detail` says what is still owed. */
-  | { kind: 'waiting'; detail?: () => string };
+  | { kind: 'waiting'; detail?: () => string }
+  /** Something that says what it is doing itself: `text` follows its name on the line. */
+  | { kind: 'report'; text: () => string };
 
 export const STREAMING: Phase = { kind: 'streaming' };
 export const IDLE: Phase = { kind: 'idle' };
@@ -139,7 +141,7 @@ export async function through(stream: AsyncIterable<{ type: string; delta?: stri
   for await (const event of stream) tap(ticket, event);
 }
 
-const ORDER = ['main', 'sub', 'cmp', 'ask', 'handoff'];
+const ORDER = ['main', 'sub', 'tf', 'cmp', 'ask', 'handoff'];
 const group = (who: string) => ORDER.find(name => who === name || who.startsWith(`${name} `)) ?? '';
 
 function line(ticket: Ticket, now: number, lang: Lang, count: number): string {
@@ -169,13 +171,14 @@ function line(ticket: Ticket, now: number, lang: Lang, count: number): string {
     case 'tool': parts.push(`${p.name} ${elapsed(held, lang)}`); break;
     case 'idle': parts.push(`… ${elapsed(held, lang)}`); break;
     case 'waiting': parts.push(t(lang, bi('waiting summaries {0}', '等摘要 {0}'), elapsed(age, lang)), ...(p.detail ? [p.detail()] : [])); break;
+    case 'report': parts.push(p.text()); break;
   }
   return parts.join(' · ');
 }
 
-/** The things at work, one segment each: the main agent first, then its subagents, then the background callers, each
- * with what it is doing and for how long; several of one kind show as `cmp×3` with the oldest's phase. Empty when
- * nothing is at work. */
+/** The things at work, one segment each: the main agent first, then its subagents, then taskflow runs, then the
+ * background callers, each with what it is doing and for how long; several of one kind show as `cmp×3` with the
+ * oldest's phase. Empty when nothing is at work. */
 export function activitySegments(meter: Meter, now = Date.now(), lang: Lang = 'en'): string[] {
   const rank = (who: string) => ORDER.indexOf(group(who));
   const tickets = meter.live.filter(ticket => !ticket.ended).sort((a, b) => rank(a.who) - rank(b.who) || a.since - b.since);
