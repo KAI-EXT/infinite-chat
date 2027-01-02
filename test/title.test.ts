@@ -102,9 +102,9 @@ test('the main window title follows the real Pi session: profile, working, runni
     session = (await createAgentSession({ modelRuntime: runtime, model: runtime.getModel('fixture', 'fixture'),
       resourceLoader: loader, settingsManager, sessionManager: manager, tools: ['zoom', 'date', 'spawn'] })).session;
     const titles: string[] = [];
-    const statuses: (string | undefined)[] = [];
-    const uiContext: ExtensionUIContext = { ...session.extensionRunner.getUIContext(), setTitle: title => { titles.push(title); },
-      setStatus: (_key, text) => { statuses.push(text); } };
+    let panel: string[] = []; // what the widget under the editor last drew
+    const uiContext = { ...session.extensionRunner.getUIContext(), setTitle: (title: string) => { titles.push(title); }, setStatus() {},
+      setWidget: (_key: string, factory?: (tui: unknown, theme: unknown) => { render(width: number): readonly string[] }) => { panel = factory ? [...factory(undefined, undefined).render(200)] : []; } } as unknown as ExtensionUIContext;
     await session.bindExtensions({ uiContext });
 
     assert.equal(titles[0], 'π fixture');
@@ -119,7 +119,7 @@ test('the main window title follows the real Pi session: profile, working, runni
     mkdirSync(join(profilePath('fixture'), 'imports'), { recursive: true }); writeFileSync(journal, '{');
     release(); await running; await session.agent.waitForIdle();
     await until(() => titles.at(-1) === 'π fixture');
-    assert.match(statuses.at(-1) ?? '', / · import journal invalid$/);
+    assert.ok(panel.some(line => line.trimEnd().endsWith(' · import journal invalid')), JSON.stringify(panel));
     rmSync(journal);
 
     const before = titles.length;

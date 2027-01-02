@@ -253,7 +253,7 @@ test('a connected window draws each reply with its tool results, the live turn, 
   const close = await serveWindows(profilePath('draw'), f.children, () => true, async text => { f.reports.push(text); });
   const tui = new TuiMainScreen(new OffscreenTerminal());
   const plainTheme = { fg: (_color: string, text: string) => text } as unknown as Theme;
-  let renderer: MessageRenderer | undefined, widget: (Component & { dispose?(): void }) | undefined;
+  let renderer: MessageRenderer | undefined; const widgets = new Map<string, Component & { dispose?(): void }>(); // by key, as Pi keeps them
   const sent: { content: unknown; details?: { from?: string; turn?: unknown[] } }[] = [];
   const pi = { registerMessageRenderer: (_type: string, r: MessageRenderer) => { renderer = r; }, sendMessage: (m: typeof sent[number]) => { sent.push(m); } } as unknown as ExtensionAPI;
   registerConnectedRenderer(pi);
@@ -261,11 +261,11 @@ test('a connected window draws each reply with its tool results, the live turn, 
   const ctx = { cwd: f.dir, shutdown() {}, ui: { setStatus() {}, notify() {}, setWorkingMessage() {}, setTitle() {},
     onTerminalInput: (handler: TerminalInputHandler) => { keys = handler; return () => {}; },
     getEditorText: () => editorText, setEditorText: (text: string) => { editorText = text; },
-    setWidget: (_key: string, factory?: (tui: TuiMainScreen, theme: Theme) => Component) => { widget?.dispose?.(); widget = factory?.(tui, plainTheme); } } } as unknown as ExtensionContext;
+    setWidget: (key: string, factory?: (tui: TuiMainScreen, theme: Theme) => Component) => { widgets.get(key)?.dispose?.(); if (factory) widgets.set(key, factory(tui, plainTheme)); else widgets.delete(key); } } } as unknown as ExtensionContext;
   // What the chat shows for a committed message, drawn through the registered renderer as Pi would.
   const chat = (message: typeof sent[number]) => plain(new CustomMessageComponent({ role: 'custom', customType: 'infinite-chat-connected', content: message.content as string,
     display: true, details: message.details, timestamp: 1 }, renderer).render(100));
-  const live = () => widget ? plain(widget.render(100)) : '';
+  const live = () => { const widget = widgets.get('infinite-chat-connected'); return widget ? plain(widget.render(100)) : ''; };
   const turns = () => sent.filter(m => m.details?.turn);
   // A turn restored before any window is live (after /reload) still draws as a tool box, not plain text.
   const restored = { content: '', details: { from: 'agent', turn: [
@@ -320,7 +320,7 @@ test('a connected window draws each reply with its tool results, the live turn, 
     await until(() => sent.some(m => m.details?.from === 'user' && m.content === '/skill:review Check "$&".'));
     await until(() => f.children.history.records.get(id)?.guidance.at(-1)?.state === 'delivered' && !/Steering/.test(live()));
   } finally {
-    widget?.dispose?.();
+    for (const widget of widgets.values()) widget.dispose?.();
     window.close(); await close(); await f.close();
     removeDir(process.env.INFINITE_CHAT_HOME!);
     if (oldHome === undefined) delete process.env.INFINITE_CHAT_HOME; else process.env.INFINITE_CHAT_HOME = oldHome;

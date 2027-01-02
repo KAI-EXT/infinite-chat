@@ -122,6 +122,9 @@ test('the things at work break onto another line only between them', () => {
   assert.deepEqual(layoutActivity(segments, 40, '▶ ', '  '), [first, `  ${rest}`, '  sub r3 · bash 4s'], 'one too long for a line of its own is left whole for the terminal to wrap');
   assert.deepEqual(layoutActivity([], 80, '▶ ', '  '), [], 'nothing at work is no line');
   assert.deepEqual(layoutActivity(['ab', 'cde'], 16, '▶ ', '  ', text => text.length * 2), ['▶ ab', '  cde'], 'the width is what the caller measures');
+  const models = ['sub a/b(c)', 'cmp d/e(f)'];
+  assert.deepEqual(layoutActivity(models, 30, '', '  ', undefined, ' · '), ['sub a/b(c) · cmp d/e(f)'], 'the models share a line, joined by a dot');
+  assert.deepEqual(layoutActivity(models, 16, '', '  ', undefined, ' · '), ['sub a/b(c)', '  cmp d/e(f)'], 'and break between them the same way');
 });
 
 test('a partial message is read by what each block gained', () => {

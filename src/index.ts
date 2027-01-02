@@ -176,14 +176,14 @@ export default function infiniteChat(pi: ExtensionAPI) {
     } finally { restoring = false; }
   };
   const required = () => { if (!active) throw new Error('Choose an InfiniteChat profile first: /infinite-chat profile'); return active; };
-  /** Full model identity for the footer: provider/model(thinking). */
+  /** Full model identity for the panel: provider/model(thinking). */
   const modelTag = ({ provider, model, thinking }: ModelChoice) => `${provider}/${model}(${thinking})`;
-  const ACTIVITY = 'infinite-chat-activity', PLAY = '▶ ', UNDER = '  '; // the marker, and what a continued line starts with
-  let shown: string | undefined; // the segments last given to the widget, so that a quiet line is not set again
-  /** What is at work, as the widget under the editor: Pi draws an extension status on the footer's one line, cut at
-   * the terminal's width, and this did not fit; nor does its widget wrap between callers, only at any space, which
-   * would set a caller's rate on a line of its own. So the lines break between callers, and only there. */
-  const activityView = (segments: string[]) => () => {
+  const STATUS = 'infinite-chat-status', PLAY = '▶ ', UNDER = '  '; // the widget's key, the marker, and what a continued line starts with
+  let shown: string | undefined; // the lines last given to the widget, so that an unchanged panel is not set again
+  /** The panel under the editor, a line for each kind of thing. Pi draws every extension's status on the footer's one
+   * line, cut at the terminal's width, and ours did not fit; nor does a widget wrap between segments, only at any
+   * space, which would set a caller's rate on a line of its own. So the lines break between segments, and only there. */
+  const panelView = (head: string, models: string[], segments: string[]) => () => {
     let width = 0, lines: string[] = [];
     return {
       invalidate() { width = 0; },
@@ -191,15 +191,16 @@ export default function infiniteChat(pi: ExtensionAPI) {
         if (w !== width) {
           width = w;
           const box = new Container();
-          for (const line of layoutActivity(segments, w - 2, PLAY, UNDER, visibleWidth)) box.addChild(new Text(line, 1, 0)); // Pi's own padding for widget lines
+          for (const line of [head, ...layoutActivity(models, w - 4, '', UNDER, visibleWidth, ' · '), ...layoutActivity(segments, w - 4, PLAY, UNDER, visibleWidth)]) box.addChild(new Text(line, 2, 0)); // the footer's margin, so the panel lines up with it
           lines = box.render(w);
         }
         return lines;
       },
     };
   };
-  /** What is at work now: each try, tool and wait with its age, and a rate while text streams. Re-rendered by a
-   * ticker while anything is at work, since a stuck call produces no event to render on. */
+  /** The panel: the profile with its counts, the models it runs, and what is at work now (each try, tool and wait with
+   * its age, and a rate while text streams; a ticker re-renders while anything is at work, since a stuck call produces no
+   * event to render on). */
   const status = (ctx: ExtensionContext) => {
     const a = active;
     if (!a) { ctx.ui.setStatus('infinite-chat', 'InfiniteChat: choose profile'); return; }
@@ -208,10 +209,11 @@ export default function infiniteChat(pi: ExtensionAPI) {
     let note = '';
     try { note = importing ? t(lang, bi(' · importing', ' · 导入中')) : pendingImport(a.dir) ? t(lang, bi(' · import paused: /infinite-chat import', ' · 导入已暂停：/infinite-chat import')) : ''; }
     catch { note = t(lang, bi(' · import journal invalid', ' · 导入日志无效')); }
-    ctx.ui.setStatus('infinite-chat', `InfiniteChat: ${a.name} · sub ${modelTag(a.config.subagent)} · cmp ${modelTag(a.config.compactor)} · ${t(lang, bi('{0} messages · {1} pending · {2} agents', '{0} 条消息 · {1} 条待处理 · {2} 个代理'), a.memory.root.length, a.memory.pending, a.children.ids.length)}${note}`);
+    const head = `InfiniteChat: ${a.name} · ${t(lang, bi('{0} messages · {1} pending · {2} agents', '{0} 条消息 · {1} 条待处理 · {2} 个代理'), a.memory.root.length, a.memory.pending, a.children.ids.length)}${note}`;
+    const models = [`sub ${modelTag(a.config.subagent)}`, `cmp ${modelTag(a.config.compactor)}`];
     const segments = activitySegments(a.meter, Date.now(), lang);
-    const key = segments.join('\n');
-    if (key !== shown) { shown = key; ctx.ui.setWidget(ACTIVITY, segments.length ? activityView(segments) : undefined, { placement: 'belowEditor' }); }
+    const key = [head, ...models, ...segments].join('\n');
+    if (key !== shown) { shown = key; ctx.ui.setWidget(STATUS, panelView(head, models, segments), { placement: 'belowEditor' }); }
   };
   // `steered` describes this process's Pi queue, so it is not journaled.
   const saveReports = () => { if (active) atomicWrite(join(active.dir, 'pending-reports.json'), JSON.stringify(reports, (key, value: unknown) => key === 'steered' ? undefined : value)); };
@@ -249,7 +251,7 @@ export default function infiniteChat(pi: ExtensionAPI) {
   };
   const stop = async () => {
     clearInterval(ticker); ticker = undefined; waiting = undefined;
-    if (ui && shown !== undefined) { ui.setWidget(ACTIVITY, undefined); shown = undefined; }
+    if (ui && shown !== undefined) { ui.setWidget(STATUS, undefined); shown = undefined; }
     ui = undefined; unwatch?.(); unwatch = undefined;
     main?.end(); main = undefined; mainProgress = undefined;
     remote?.close(); remote = undefined; joined?.close(); joined = undefined;
@@ -394,7 +396,7 @@ export default function infiniteChat(pi: ExtensionAPI) {
       const config = loadConfig(dir, loadGlobalConfig(warning => ctx.ui.notify(warning, 'warning')));
       lang = config.lang;
       const sessionId = ctx.sessionManager.getSessionId();
-      const meter = new Meter(); ui = ctx.ui;
+      const meter = new Meter(); ui = ctx.ui; ctx.ui.setStatus('infinite-chat', undefined); // the panel takes the footer status's place
       unwatch = meter.onChange(() => { if (ui && active?.meter === meter && !stopping) status({ ui } as ExtensionContext); });
       const usage = new UsageLedger(dir);
       usage.backfill(ctx.sessionManager.getEntries(), sessionId);

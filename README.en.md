@@ -101,19 +101,23 @@ What you get is the same recipe as on Pi:
 - **Loading** a profile fills any key its own `config.json` leaves out from this file, then the built-in defaults.
 - Invalid keys are dropped with a warning, never fatal.
 
-## The activity line: who is working, and where it waits
+## The panel: profile, models, and who is working
 
-While anything is at work, a `▶` activity line appears under the editor (refreshed every second; gone once everything has ended), leaving the footer line alone:
+The panel under the editor takes the place of the footer's extension-status line — Pi gives every extension's status one footer line, cut hard at the terminal's width, and at 120 columns the counts were already gone:
 
 ```
- ▶ main · waiting summaries 1m40s · 2 building | cmp×2 · try 3/5 · xhigh · 1m40s · think 12k text 0 · 18 tok/s · silent 20s | sub r3 · bash 4m
+  InfiniteChat: smoke · 1 messages · 1 pending · 0 agents
+  sub magpie/auto/glm-5.3-flash(medium) · cmp magpie/auto/glm-5.3-flash(medium)
+  ▶ main · waiting summaries 1m40s · 2 building | cmp×2 · try 3/5 · xhigh · 1m40s · think 12k text 0 · 18 tok/s · silent 20s | sub r3 · bash 4m
 ```
+
+The first two lines stay: the profile with its memory counts (with a note while an import runs), and the two models it runs. The third, the `▶` activity line, appears only while anything is at work (refreshed every second; gone once everything has ended):
 
 - `main`: `waiting summaries Ns · N building` (waiting for the compactor before the turn starts) / while streaming `think N text N · N tok/s` / `bash 4m` (a tool running) / `…` (between steps);
 - `sub rN`: as main; `cmp` / `ask` / `handoff`: background model calls — `try n/5 · effort`, `429 backoff 15s` / `retry in Ns`, `cache Ns` (waiting for another compaction to warm the prompt cache); several of a kind show as `cmp×3`, the oldest speaking for them;
 - The two kinds of "stuck" read directly: `no output yet 45s` (asked more than 5 seconds ago, the gateway has not answered at all) and `silent 20s` (the stream stopped mid-way);
 - tok/s is an estimate (one token per CJK character, one per four other characters, over a 2-second window);
-- When the terminal is too narrow the line breaks only between callers (a caller's tok/s is never left on a line of its own), continued lines indented two spaces under the first; while the turn waits for summaries, Pi's working message only says it is waiting — the details are on this line.
+- When the terminal is too narrow the lines break only between segments (a caller's tok/s is never left on a line of its own), a continued line indented two cells under the one before it — the model line splits between `sub` and `cmp` — and no line is ever cut; while the turn waits for summaries, Pi's working message only says it is waiting — the details are on this line.
 
 **Summary wait**: the settings page's `Summary wait` (`waitSeconds`, default 60; `0` = as long as it takes). Once a turn has waited that long for pending summaries it goes on: lines not summarized yet are marked `(not summarized yet: zoom it)` in the view, the compaction finishes in the background, and a warning says so. The mid-turn refresh (moving a long turn's steps into memory) is bound by the same limit. dsh's settings page has the same entry.
 

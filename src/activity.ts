@@ -185,14 +185,15 @@ export function activitySegments(meter: Meter, now = Date.now(), lang: Lang = 'e
 }
 
 /** The segments over as few lines as fit `width` cells, breaking only between them: a break inside one would leave its
- * rate or age on a line of its own. The first line starts with `head`, the others with `indent`; a segment too long
- * for a line of its own stays whole for the terminal to wrap. `measure` gives a text's width in cells. */
-export function layoutActivity(segments: readonly string[], width: number, head = '', indent = '', measure: (text: string) => number = text => text.length): string[] {
+ * rate or age on a line of its own. The first line starts with `head`, the others with `indent`, and `sep` goes between
+ * two segments that share a line; a segment too long for a line of its own stays whole for the terminal to wrap.
+ * `measure` gives a text's width in cells. */
+export function layoutActivity(segments: readonly string[], width: number, head = '', indent = '', measure: (text: string) => number = text => text.length, sep = ' | '): string[] {
   const lines: string[] = [];
   let current = head, bare = true;
   for (const segment of segments) {
-    if (!bare && measure(`${current} | ${segment}`) > width) { lines.push(current); current = indent; bare = true; }
-    current += `${bare ? '' : ' | '}${segment}`;
+    if (!bare && measure(`${current}${sep}${segment}`) > width) { lines.push(current); current = indent; bare = true; }
+    current += `${bare ? '' : sep}${segment}`;
     bare = false;
   }
   if (!bare) lines.push(current);
